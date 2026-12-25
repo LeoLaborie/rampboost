@@ -245,7 +245,8 @@ BIG_REG_ROWS = TRANSFER_MAX_N
 HATS_MAX = 0.3
 # ...and only for columns with this many distinct values.
 HAT_DISTINCT = 30
-# With this many new rules or more, the rows where the candidate is 0 are left out.
+# With this many new rules or more, the rows where a candidate is 0 are left out, if they are more
+# than a fifth of the rows.
 HAT_SUB = 8
 # Up to this share, the basis can still prove that no longer rule is good enough.
 BAR_REJ = 0.6
