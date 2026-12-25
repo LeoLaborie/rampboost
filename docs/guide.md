@@ -455,7 +455,7 @@ total = intercept + sum(values of rules)
         + factor * exp(clip(exp_part.intercept + sum(values of exp_part.rules), low, high))
 ```
 
-The second line of the total only exists if the file has an `exp_part`. For two classes, the total is the score: predict `classes[1]` if it is above `score_threshold`.
+A rule whose product is 0 adds 0, even if a huge input makes its sum infinite. The second line of the total only exists if the file has an `exp_part`. For two classes, the total is the score: predict `classes[1]` if it is above `score_threshold`.
 
 Conditions. `if_missing` is the membership of a missing value.
 

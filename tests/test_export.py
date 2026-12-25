@@ -316,9 +316,21 @@ def test_script_reads_the_true_and_false_cells_of_pandas(tmp_path):
     assert result.stdout.splitlines() == ["3.0", "1.0"], result.stderr
 
 
+def test_script_reads_the_true_and_false_cells_of_polars(tmp_path):
+    assert score_file(tmp_path, one_rule(HIGH), ["a"], [["true"], ["false"]]) == ["3.0", "1.0"]
+
+
 def test_script_accepts_a_value_whose_square_is_too_large(tmp_path):
     near = {"kind": "near", "center": 0.0, "width": 1.0}
     assert score_file(tmp_path, one_rule(near), ["a"], [["1e300"], ["-1e200"]]) == ["1.0", "1.0"]
+
+
+def test_script_ignores_the_slopes_of_a_rule_that_is_not_met(tmp_path):
+    """A value of 1e300 is far from the prototype, and its product with the slope is infinite."""
+    near = {"kind": "near", "center": 0.0, "width": 1.0}
+    model = one_rule(near)
+    model["rules"][0]["slopes"] = [{"feature": "a", "on": "offset", "slope": 1e10}]
+    assert score_file(tmp_path, model, ["a"], [["1e300"], ["0"]]) == ["1.0", "3.0"]
 
 
 def test_script_keeps_the_exponent_between_its_bounds(tmp_path):

@@ -3,8 +3,8 @@
     python score_from_json.py rules.json rows.csv
 
 ``rules.json`` holds ``json.dumps(model.export_rules())``. ``rows.csv`` has a header with the
-column names used in the rules. An empty cell is a missing value, and True and False count as 1
-and 0. The script prints one line per row: the prediction, or the score and the class. Without
+column names used in the rules. An empty cell is a missing value, and True and False, or true and
+false, count as 1 and 0. The script prints one line per row: the prediction, or the score and the class. Without
 arguments it runs a small example.
 
 The format is described in docs/guide.md, under "Rules as JSON".
@@ -60,15 +60,18 @@ def slope_input(slope, x, feature, conditions):
 def add_rules(intercept, rules, row, features):
     parts = [intercept]
     for rule in rules:
+        share = 1.0
+        for condition in rule["conditions"]:
+            name = condition["feature"]
+            share *= membership(condition, row[name], features[name])
+        if share == 0:
+            continue  # with a huge x, the slopes can give an infinite value, and 0 x inf is NaN
         value = rule["weight"]
         for slope in rule.get("slopes", ()):
             name = slope["feature"]
             x = slope_input(slope, row[name], features[name], rule["conditions"])
             value += slope["slope"] * x
-        for condition in rule["conditions"]:
-            name = condition["feature"]
-            value *= membership(condition, row[name], features[name])
-        parts.append(value)
+        parts.append(share * value)
     return math.fsum(parts)
 
 
@@ -112,9 +115,11 @@ EXAMPLE_ROWS = [{"age": "55", "dose": "4"}, {"age": "", "dose": "2"}]
 
 
 def read_cell(text):
-    """The number in one cell of the CSV file. pandas writes a yes/no column as True and False."""
-    words = {"": math.nan, "True": 1.0, "False": 0.0}
-    return words[text] if text in words else float(text)
+    """The number in one cell of the CSV file. A yes/no column holds True and False if pandas wrote
+    the file, true and false if polars did."""
+    words = {"": math.nan, "true": 1.0, "false": 0.0}
+    word = text.lower()
+    return words[word] if word in words else float(text)
 
 
 def main(arguments):
