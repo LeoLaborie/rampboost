@@ -80,13 +80,14 @@ def test_more_than_two_classes_with_one_vs_rest():
 @pytest.mark.parametrize(
     "model",
     [
-        RampBoostRegressor(verbose=1),
+        RampBoostRegressor(max_rules=5, verbose=1),
         RampBoostClassifier(compact=True, max_rules=3, threshold=0.3),
     ],
     ids=["full, verbose", "compact, threshold"],
 )
 def test_pickle_gives_the_same_model_back(model):
-    model.fit(X, Y if isinstance(model, RampBoostRegressor) else Y > 0)
+    positive = np.exp(Y)  # the full mode then also has a model of the logarithm
+    model.fit(X, positive if isinstance(model, RampBoostRegressor) else positive > 1)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         copy = pickle.loads(pickle.dumps(model))
