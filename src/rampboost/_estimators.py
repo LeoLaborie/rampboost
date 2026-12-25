@@ -4,6 +4,7 @@ The computation is in ``_core``, which only sees checked float64 arrays.
 """
 
 import dataclasses
+import math
 import time
 import warnings
 from contextlib import contextmanager
@@ -381,6 +382,7 @@ class RampBoostRegressor(RegressorMixin, _BaseRampBoost):
         )
         y = np.asarray(y, dtype=np.float64)
         _warn_about_scale(y)
+        _warn_about_extreme_values(y)
         self.n_rules_ = self._fit(settings, X, y, groups)
         return self
 
@@ -744,6 +746,25 @@ def _warn_about_scale(y):
         UserWarning,
         stacklevel=3,
     )
+
+
+def _warn_about_extreme_values(y):
+    """A few wrong values, such as grams among kilograms, can decide the whole model. The
+    cross-validation error does not show it, because it comes from the same rows."""
+    distances = np.abs(y - y.mean())
+    if not distances.any():
+        return
+    squares = np.sort((distances / distances.max()) ** 2)
+    few = min(10, math.ceil(0.05 * len(y)))
+    if squares[-few:].sum() > 0.9 * squares.sum():
+        warnings.warn(
+            f"A few values of y, such as {y[distances.argmax()]:.6g}, make up more than 90% of its "
+            "variance. They can decide the model alone. Check them. If they are right and y is "
+            "positive, try fitting its logarithm, for example with "
+            "sklearn.compose.TransformedTargetRegressor.",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 @contextmanager

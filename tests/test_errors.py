@@ -448,6 +448,31 @@ def test_no_warning_for_a_scale_that_the_model_can_handle(y):
     RampBoostRegressor(compact=True, max_rules=1).fit(X, y)
 
 
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("n_wrong", [1, 5])
+def test_warning_for_a_few_extreme_targets(n_wrong, compact):
+    """Kilograms, with a few values typed in grams."""
+    y = 10 + ALTERNATING
+    y[:n_wrong] = [11000, 9000, 9000, 9000, 9000][:n_wrong]
+    with pytest.warns(UserWarning) as caught:
+        RampBoostRegressor(compact=compact, max_rules=1).fit(X, y)
+    assert str(caught[0].message) == (
+        "A few values of y, such as 11000, make up more than 90% of its variance. They can decide "
+        "the model alone. Check them. If they are right and y is positive, try fitting its "
+        "logarithm, for example with sklearn.compose.TransformedTargetRegressor."
+    )
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize(
+    "y",
+    [np.exp(Y), np.where(np.arange(100) < 5, 10.0, Y), np.arange(1000) < 30],
+    ids=["skewed", "far values", "rare events"],
+)
+def test_no_warning_for_large_values_that_leave_a_share_to_the_others(y):
+    RampBoostRegressor(compact=True, max_rules=1).fit(np.resize(X, (len(y), 3)), y)
+
+
 @pytest.mark.filterwarnings("error")
 def test_no_warning_for_a_class_of_five_rows():
     RampBoostClassifier(compact=True, max_rules=1).fit(X, np.arange(100) < 5)
