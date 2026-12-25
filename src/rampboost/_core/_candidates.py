@@ -1,3 +1,34 @@
+"""Choice among scored candidates, and explained parts kept between searches.
+
+The problem. One level of the search (see ``_search.py``) extends each rule m_b of a beam with each
+label phi_l. A label is one candidate condition, given by its memberships. This gives one score per
+pair (b, l). This file reads the pairs by decreasing score, and picks the beam of the next level and
+the best rule of this level. The simple version:
+
+    candidate (b, l)    membership m = m_b * phi_l, for a label on a column that rule b does not use
+    same conditions     two pairs that give the same set of conditions count once
+    next beam           the first ``BEAM`` candidates, at most ``BEAM_CAP`` per set of columns
+    best of the level   the first candidate that is not in the model and brings something new
+    m is new            ||m - Z'Z m||^2 > ``NOVELTY_MIN`` * ||m - mean(m)||^2
+
+The rows of Z are an orthonormal basis of the constant and of the memberships of the model. No
+weights of the current rules can reproduce the part of m that remains in ||m - Z'Z m||.
+
+The costly part of a score is the explained part ||U'm||^2, where U' is the matrix of _ut in
+``_linalg.py``. In regression, a new rule adds one row to U' and leaves the others alone:
+
+    ||U'm||^2 = sum over the rows u of U' of (u'm)^2
+
+so the sum can be kept for each candidate, and only the new row is added. _IncProj does this. It
+serves from many rows on, where the caller also extends U' without computing it again. Below, U' is
+computed again at each step and its old rows change in their last digits. _CertProj then keeps the
+sums with an estimate of their error, and _certify checks that every choice holds for any scores
+within these errors. If not, the search computes exact products.
+
+``tests/test_core_search.py`` checks that these searches find a rule with the same score as the
+plain search.
+"""
+
 import math
 
 import numpy as np
@@ -7,7 +38,7 @@ from ._linalg import _gemm_tile
 
 
 def _var_mask(beam, var_of):
-    """(beam members x labels) mask of the labels on a variable a member already uses."""
+    """Marks the pairs (rule of the beam, label) where the rule already uses that column."""
     VB = np.zeros((int(var_of.max()) + 1 if var_of.size else 1, len(beam)), dtype=bool)
     for b, q in enumerate(beam):
         for v in q[2]:
@@ -16,7 +47,7 @@ def _var_mask(beam, var_of):
 
 
 def _novel_many(Z, Mb):
-    """_novel for every column of Mb."""
+    """_novel for every column of ``Mb``."""
     n = Mb.shape[0]
     sq = np.einsum("ij,ij->j", Mb, Mb)
     s = Mb.sum(axis=0)
@@ -27,7 +58,11 @@ def _novel_many(Z, Mb):
 
 
 def _novel(Z, m):
-    """True if at least NOVELTY_MIN of the centred variation of m is outside span(Q)."""
+    """True if the membership m brings something new to the model.
+
+    At least ``NOVELTY_MIN`` of the variation of m around its mean must be outside the span of the
+    rows of Z, the constant and the rules of the model. A constant m is never new.
+    """
     n = m.shape[0]
     sq = float(m @ m)
     s = float(m.sum())
@@ -39,8 +74,12 @@ def _novel(Z, m):
 
 
 def _novel_rows(Z, R, Z32):
-    """_novel for every row of R: float32 first under an error bound, float64 for
-    the undecided rows."""
+    """_novel for every row of R, in float32 when that is enough.
+
+    ``Z32`` is Z in float32. The rounding error of the float32 result is bounded by ``eta``. The
+    rows closer than this to the threshold are computed again in float64, so the answers are those
+    of _novel.
+    """
     sq = np.einsum("ij,ij->i", R, R)
     sm = R.sum(axis=1)
     ssc = sq - sm * sm / R.shape[1]
@@ -58,7 +97,11 @@ def _novel_rows(Z, R, Z32):
 
 
 def _beam1(order, nf, var_of, Phi):
-    """Level-1 beam of _search."""
+    """The beam after the first level: the best labels, at most ``BEAM_CAP`` per column.
+
+    ``order`` lists the labels by decreasing score, and only its first ``nf`` are allowed. A member
+    of the beam is (its labels, its memberships, its columns).
+    """
     out, per = ([], {})
     pos, blk = (0, 64)
     while pos < nf and len(out) < BEAM:
@@ -76,9 +119,19 @@ def _beam1(order, nf, var_of, Phi):
 
 
 def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
-    """Next beam and best novel conjunction of a level; with vec (beam memberships and
-    labels as rows), novelty of the rest by blocks once the beam is full. track: number
-    of positions of idx read, flat index of the best."""
+    """Read the candidates of a level by decreasing score: next beam, and best rule of the level.
+
+    ``flat`` holds the scores of all pairs, ``idx`` the places of the best ones in decreasing order.
+    The place of the pair (b, l) is b L + l. ``chosen`` holds the rules of the model.
+
+    ``vec`` = (memberships of the beam, memberships of the labels), one per row, allows to test
+    novelty by groups of candidates. The result is the same. ``track``, a list, receives the number
+    of candidates read and the place of the best one, or -1 without a best one. -2 means that the
+    numbers of the labels are too large for the grouped tests, and nothing can be said about the
+    reading.
+
+    Returns (next beam, best), where best is (score, labels, memberships) or None.
+    """
     new_beam, per, seen = ([], {}, set())
     lvl_best = None
     rest = None
@@ -94,6 +147,7 @@ def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
         if not math.isfinite(s):
             break
         if vec is not None and lvl_best is None and (len(new_beam) >= BEAM):
+            # the beam is full: only the best rule is missing, look for it by groups below
             rest = j
             break
         t = tuple(sorted(keys[b] + (l,)))
@@ -138,12 +192,14 @@ def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
         if track is not None:
             track.extend((jread, int(idx[jbest]) if jbest >= 0 else -1))
         return (new_beam, lvl_best)
+    # The candidates not read yet, without those of score -inf.
     sel = idx[rest:]
     fin = np.isfinite(flat[sel])
     sel = sel[: fin.size if fin.all() else int(fin.argmin())]
     bs, ls = np.divmod(sel, L)
     T = np.sort(np.column_stack([np.array([beam[q][0] for q in range(len(beam))])[bs], ls]), axis=1)
     w = L ** np.arange(T.shape[1], dtype=np.int64)
+    # one whole number per set of labels, to compare the sets quickly
     key = T @ w
     old = [u for u in seen | chosen if len(u) == T.shape[1]]
     old = np.array(old, dtype=np.int64).reshape(-1, T.shape[1]) @ w
@@ -170,7 +226,11 @@ def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
 
 
 def _first_novel(order, nf, novel, score, Phi):
-    """First label in score order set in the mask novel (None without a mask)."""
+    """The best label that the mask ``novel`` accepts, as (score, labels, memberships).
+
+    ``order`` lists the labels by decreasing score, and only its first ``nf`` are allowed. None
+    without a mask, or if it accepts none of them.
+    """
     if novel is None:
         return None
     hit = np.flatnonzero(novel[order[:nf]])
@@ -181,14 +241,20 @@ def _first_novel(order, nf, novel, score, Phi):
 
 
 class _CertFail(Exception):
-    pass
+    """The error estimates leave a doubt. The caller searches again without them."""
 
 
 def _exact_rows(bs, M, Ut, Phi32, nb):
-    """Exact float32 projections of _search for the beam members bs."""
+    """Explained parts for the rules ``bs`` of the beam, with the digits of the full computation.
+
+    The full computation is one float32 product, with a block of rows per rule of the beam. Only the
+    groups of rows that contain the blocks of ``bs`` are multiplied here. Groups of _gemm_tile rows
+    keep the rounding of the full product. Returns {b: one explained part per label}.
+    """
     k1 = Ut.shape[0]
     R = nb * k1
     T = _gemm_tile()
+    # The rows after the last full group are always computed together.
     last = R // T * T
     tiles = set()
     for b in bs:
@@ -211,7 +277,17 @@ def _exact_rows(bs, M, Ut, Phi32, nb):
 
 
 class _CertProj:
-    """Memoised float64 ||U'(m_b o phi_l)||^2 of beam members (h = 1: U' gains rows)."""
+    """Explained parts in regression, kept between searches with an estimate of their error.
+
+        memo       rule -> (rows of U' already counted, sums over these rows for every label)
+        p1         the same for the single labels
+        drift      total change of the old rows of U' since the sums were started
+        lev        squared length of each column of U'
+        fail       recent share of levels that the error estimates could not settle
+        n_settled  number of levels that they settled
+
+    If ``drift`` passes ``CERT_DRIFT``, all sums start again.
+    """
 
     def __init__(self, Phi32, Phi2):
         self.Phi = Phi32
@@ -225,6 +301,7 @@ class _CertProj:
         self.fail = 0.0
 
     def _check(self, Ut):
+        """Compare U' with the last one: update ``drift`` and ``lev``, drop the sums if needed."""
         if Ut is self.Uprev:
             return
         kp = 0 if self.Uprev is None else self.Uprev.shape[0]
@@ -240,6 +317,7 @@ class _CertProj:
         self.lev = np.einsum("ki,ki->i", Ut, Ut).astype(np.float32)
 
     def proj1(self, Ut, Phi):
+        """Explained part of every single label, in float64."""
         self._check(Ut)
         r0, pv = self.p1
         if r0 < Ut.shape[0]:
@@ -250,6 +328,14 @@ class _CertProj:
         return pv
 
     def proj(self, beam, M, Ut):
+        """Explained part of m_b phi_l, and S, which gives the size of its error.
+
+        Both have one row per rule b of the beam and one column per label l. The explained part is
+        made of float32 products, that is of sums of the terms U'_ki m_b(i) phi_l(i) over the rows i
+        of the data. S(b, l) is the sum of the squares of all these terms, enlarged by 0.1 %. When
+        large terms cancel, the explained part is small, but its rounding error and S stay large.
+        The search turns S into an error estimate.
+        """
         self._check(Ut)
         k1, n = Ut.shape
         nb = len(beam)
@@ -280,7 +366,7 @@ class _CertProj:
 
 
 def _nov_close(Z, m):
-    """Novelty test of m within rounding of its threshold."""
+    """True if rounding could change the answer of _novel for m."""
     sq = float(m @ m)
     s = float(m.sum())
     ssc = sq - s * s / m.shape[0]
@@ -293,7 +379,22 @@ def _nov_close(Z, m):
 
 
 def _certify(idx, J, lo, hi, beam, L, Phi, var_of, Z, chosen, new_beam, lvl_best, last):
-    """Bounds of the decisive conjunctions if _pick is certain, else doubtful members."""
+    """Check that the choice of _pick holds for all scores between the bounds ``lo`` and ``hi``.
+
+    The candidates that matter are those whose upper bound reaches the lowest score among the chosen
+    ones. The choice is certain if no such candidate could
+
+    - come before the best rule of the level, while being new and not in the model;
+    - change the order of the next beam, or enter it.
+
+    The same set of conditions can come from several rules of the beam. Its true score is the same,
+    so its best bounds are used for all.
+
+    ``J`` is the number of candidates that _pick read. At the ``last`` level there is no next beam.
+
+    Returns {rule: (lowest, highest score)} for the chosen rules if all is certain, the set of the
+    rules of the beam to compute exactly if this could settle the doubt, or None if it could not.
+    """
     keys = [q[0] for q in beam]
     acc = [] if last else [q[0] for q in new_beam]
     if not last and len(acc) < BEAM:
@@ -309,6 +410,7 @@ def _certify(idx, J, lo, hi, beam, L, Phi, var_of, Z, chosen, new_beam, lvl_best
             pos[t] = (j, i)
     if any(t not in pos for t in dec):
         return None
+    # Any candidate that can reach the lowest chosen score could change the choice.
     t0 = min(float(lo[pos[t][1]]) for t in dec)
     sel = np.flatnonzero(hi >= t0)
     if sel.size >= idx.size:
@@ -378,7 +480,10 @@ def _certify(idx, J, lo, hi, beam, L, Phi, var_of, Z, chosen, new_beam, lvl_best
 
 
 def _level1(Phi, Phi2, cov1, var_of, g, h, Ut, Z, alpha, min_cov, max_cov, chosen, novel, cert):
-    """Level 1 of _search from memoised projections."""
+    """First level of the search, with explained parts kept in ``cert``.
+
+    Returns (best, beam, lowest and highest score of the best), or None if the errors leave a doubt.
+    """
     L = Phi.shape[1]
     num = (g @ Phi) ** 2
     pa = cert.proj1(Ut, Phi)
@@ -438,7 +543,11 @@ def _level1(Phi, Phi2, cov1, var_of, g, h, Ut, Z, alpha, min_cov, max_cov, chose
 
 
 class _IncProj:
-    """||U'q||^2 of _search when U' only gains rows: labels (p1), beam members."""
+    """Explained parts in regression, kept while U' only gains rows.
+
+    The caller sets ``Ut``, the matrix U', and ``p1``, the explained part of every single label,
+    before each search. ``memo`` holds rule -> (rows of U' already counted, sums over these rows).
+    """
 
     def __init__(self, Phi32, p1):
         self.Phi32 = Phi32
@@ -447,6 +556,10 @@ class _IncProj:
         self.memo = {}
 
     def proj(self, beam, M):
+        """Explained part of m_b phi_l, one row per rule of the beam and one column per label.
+
+        Products are in float32, sums in float64.
+        """
         k1 = self.Ut.shape[0]
         nb = len(beam)
         out = np.empty((nb, self.Phi32.shape[1]))
