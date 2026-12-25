@@ -92,7 +92,7 @@ uv pip install -p ../kumo-env -r benchmarks/requirements-kumo.txt
 
 ../bench-env/bin/python benchmarks/tables.py  # the tables of this page, from our results
 
-rm benchmarks/results/*.csv  # our results: the scripts keep the lines they find there
+rm benchmarks/results/*  # our results: the scripts keep the lines they find there
 ../bench-env/bin/python benchmarks/download.py
 ../bench-env/bin/python benchmarks/run.py --jobs 8 --python-kumo ../kumo-env/bin/python
 ../bench-env/bin/python benchmarks/timing.py
