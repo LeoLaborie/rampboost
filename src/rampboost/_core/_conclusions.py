@@ -7,7 +7,7 @@ from scipy.linalg.lapack import spotrs
 from scipy.special import ndtri
 import math
 import numpy as np
-from ._config import ALPHA_MULT, DUAL_REFINE, KLR_FLOOR, KLR_ITER, KLR_SLOW, KLR_TOL, MAX_NEWTON, PEN0, PRIMAL_RATIO, RANK, RAW, S4_SAFE, S4_SLOW
+from ._config import ALPHA_MULT, BOTH, DUAL_REFINE, KLR_FLOOR, KLR_ITER, KLR_SLOW, KLR_TOL, MAX_NEWTON, PEN0, PRIMAL_RATIO, RANK, RAW, S4_SAFE, S4_SLOW
 from ._linalg import _ridge_solve
 from ._loss import _logloss_sum, _loss, _sig, _sigmoid
 
@@ -418,12 +418,37 @@ def _press(Kt, y):
     p = np.diag(G) - g * g / den
     return float(np.mean((a / np.maximum(p, 1e-09)) ** 2))
 
+def _dual_ridge_coef(M, Z, C, y, al, lam, pen0):
+    """Coefficients of the primal ridge on _tsk_design(M, Z, C) with penalties _tsk_pen,
+    from the n x n kernel system (Woodbury); None if not positive definite."""
+    n = y.size
+    Kt = _slope_gram(M, Z, M, Z, C)
+    Kt /= lam
+    Kt += (M @ M.T) / al
+    Kt[np.diag_indices_from(Kt)] += 1.0
+    fac, info = dpotrf(Kt, lower=1, clean=0, overwrite_a=1)
+    if info != 0:
+        return None
+    sol = dpotrs(fac, np.column_stack([y, np.ones(n)]), lower=1)[0]
+    b0 = float(sol[:, 0].sum()) / (pen0 + float(sol[:, 1].sum()))
+    a = sol[:, 0] - b0 * sol[:, 1]
+    Ma = M.T @ a
+    sl = (M * a[:, None]).T @ Z
+    if C is not None:
+        sl -= Ma[:, None] * C
+    return np.concatenate([[b0], Ma / al, sl.ravel() / lam])
+
 def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0):
     """Primal TSK-1 fit of one fold as in stage 4: {col: (loss, predictions)}."""
     tr, va = fold
     Mtr, Mva, zs, rs = design
     f, cen = form
     K = Mtr.shape[1]
+    dd_ = X.shape[1] * (2 if f == BOTH else 1)
+    if 1 + K + K * dd_ > len(tr):
+        res = _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0)
+        if all(np.all(np.isfinite(v[0])) for v in res.values()):
+            return res
     alpha = alpha_ratio * len(tr) * h0
     Ztr = _slope_inputs(X[tr], f, zs, rs)
     Zva = _slope_inputs(X[va], f, zs, rs)

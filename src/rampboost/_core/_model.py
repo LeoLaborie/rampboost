@@ -3,7 +3,7 @@ from scipy.optimize import nnls
 import math
 import numpy as np
 from ._candidates import _CertFail, _CertProj, _IncProj
-from ._conclusions import _centres, _curve_opt, _dual_ridge, _klr_exact, _plr, _press, _primal, _rank_stats, _slope_gram, _slope_inputs, _tsk_design, _tsk_exact, _tsk_pen, _z_stats
+from ._conclusions import _centres, _curve_opt, _dual_ridge, _dual_ridge_coef, _klr_exact, _plr, _press, _primal, _rank_stats, _slope_gram, _slope_inputs, _tsk_design, _tsk_exact, _tsk_pen, _z_stats
 from ._config import ALPHA_GEN, ALPHA_GRID, BAR_REJ, BEAM, BIG_REG_ROWS, BIG_ROWS, BOTH, COARSE, COMPACT_TOL, ES_CAP, ES_KMIN, ES_MEM, ES_MEM_REG, ES_TREND, ES_WIN, EXTRAP_MIN, EXTRAP_REPS, EXT_DEPTH_ADD, EXT_TOL, EXT_TRIGGER, EXT_WIN, GP_FOLD_ITER, GP_ITER, GP_NMAX, GP_PRIOR, GP_PROTO, GP_ROOM, GP_TRIM, GP_WMAX, HATS_MAX, HIGH, LEV_MAX, LEV_POWER, LOG_CLIP, LOG_TOL, LOG_WIN, LOW, MAX_COND, MISSING, NOVELTY_MIN, PEN0, PRESS_STEP, RANK, RAW, REFINE_ROUNDS, REFINE_TOL, REFINE_WIN, SELECT_TOL, SE_MULT, SLOPE_PRINT, TEXT_MAX, VOCABS, _Settings
 from ._grow import _DepthFamily, _PathState, _family_steps, _grow_inc, _grow_lean, _grow_steps, _replay_steps, _swap
 from ._hat import _HatInc, _big_hb, _hat_design, _lean_context
@@ -1347,8 +1347,12 @@ class BeamFuzzyRuleBoosting:
                     lam_f = slope_ratio * fac * scale
                     if self.extrap_ is not None:
                         self.extrap_.append(round(fac, 3))
-                Qs = _tsk_design(Mf, Zf, C)
-                th = _ridge_solve(Qs.T @ Qs, Qs.T @ y, _tsk_pen(K, dd, alpha_c * alpha_mult, lam_f))
+                th = None
+                if 1 + K + K * dd > n:
+                    th = _dual_ridge_coef(Mf, Zf, C, y, alpha_c * alpha_mult, lam_f, PEN0)
+                if th is None or not np.all(np.isfinite(th)):
+                    Qs = _tsk_design(Mf, Zf, C)
+                    th = _ridge_solve(Qs.T @ Qs, Qs.T @ y, _tsk_pen(K, dd, alpha_c * alpha_mult, lam_f))
             elif _primal(n, 1 + K + K * dd):
                 th0 = np.zeros(1 + K + K * dd)
                 th0[0] = _bias0(self.cfg, y)
