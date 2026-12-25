@@ -65,6 +65,22 @@ def test_target_of_another_length():
     )
 
 
+DATES = np.append(np.arange(99).astype("M8[D]"), np.datetime64("NaT", "D"))
+
+
+@pytest.mark.parametrize(
+    "y",
+    [DATES, DATES - DATES[0], list(DATES), pd.Series(DATES), pl.Series(DATES)],
+    ids=["array", "durations", "list", "pandas", "polars"],
+)
+def test_target_of_dates(y):
+    """numpy would turn a missing date into -9.2e18."""
+    assert message(RampBoostRegressor().fit, X, y) == (
+        "y holds dates or durations. Turn them into numbers first, for example the number of days "
+        "since a start date."
+    )
+
+
 # ---- columns ---------------------------------------------------------------------------------
 
 
@@ -82,8 +98,9 @@ def test_target_of_another_length():
 def test_column_that_is_not_numeric(column):
     assert message(RampBoostRegressor().fit, TABLE.assign(site=column), Y) == (
         "These columns are not numeric: site. If they hold numbers, convert them with "
-        "pandas.to_numeric. Otherwise encode them, for example with "
-        f"sklearn.preprocessing.OneHotEncoder. Recipe: {GUIDE}#text-and-category-columns"
+        "pandas.to_numeric. If they hold dates, turn them into numbers, such as days since a "
+        "start date. Otherwise encode them, for example with sklearn.preprocessing.OneHotEncoder. "
+        f"Recipe: {GUIDE}#text-and-category-columns"
     )
 
 
@@ -101,8 +118,9 @@ def test_polars_column_that_is_not_numeric(column):
     table = pl.DataFrame(TABLE.to_dict("list")).with_columns(site=column)
     assert message(RampBoostRegressor().fit, table, Y) == (
         "These columns are not numeric: site. If they hold numbers, convert them with "
-        "polars.DataFrame.cast. Otherwise encode them, for example with "
-        f"sklearn.preprocessing.OneHotEncoder. Recipe: {GUIDE}#text-and-category-columns"
+        "polars.DataFrame.cast. If they hold dates, turn them into numbers, such as days since a "
+        "start date. Otherwise encode them, for example with sklearn.preprocessing.OneHotEncoder. "
+        f"Recipe: {GUIDE}#text-and-category-columns"
     )
 
 

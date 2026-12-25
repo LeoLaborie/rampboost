@@ -375,6 +375,7 @@ class RampBoostRegressor(RegressorMixin, _BaseRampBoost):
         """
         settings = self._start_fit("regression")
         _check_columns(X)
+        _refuse_dates(np.asarray(y), "y")
         X, y = validate_data(
             self, X, y, dtype=np.float64, ensure_all_finite="allow-nan", y_numeric=True
         )
@@ -607,21 +608,26 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
 def _check_columns(X):
     """Refuse text, category and date columns of a data frame, by name, and arrays of dates.
 
-    numpy would turn text such as "10" and the codes of a category into numbers without a message,
-    and a missing date into -9.2e18.
+    numpy would turn text such as "10" and the codes of a category into numbers without a message.
     """
-    if getattr(getattr(X, "dtype", None), "kind", None) in ("m", "M"):  # numpy durations, dates
-        raise ValueError(
-            "X holds dates or durations. Turn them into numbers first, for example the number of "
-            "days since a start date."
-        )
+    _refuse_dates(X, "X")
     bad, convert = _not_numeric(X)
     if bad:
         shown = ", ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
         raise ValueError(
             f"These columns are not numeric: {shown}. If they hold numbers, convert them with "
-            f"{convert}. Otherwise encode them, for example with "
-            f"sklearn.preprocessing.OneHotEncoder. Recipe: {_GUIDE}#text-and-category-columns"
+            f"{convert}. If they hold dates, turn them into numbers, such as days since a start "
+            "date. Otherwise encode them, for example with sklearn.preprocessing.OneHotEncoder. "
+            f"Recipe: {_GUIDE}#text-and-category-columns"
+        )
+
+
+def _refuse_dates(values, name):
+    """numpy would turn a missing date into -9.2e18."""
+    if getattr(getattr(values, "dtype", None), "kind", None) in ("m", "M"):  # durations, dates
+        raise ValueError(
+            f"{name} holds dates or durations. Turn them into numbers first, for example the "
+            "number of days since a start date."
         )
 
 
