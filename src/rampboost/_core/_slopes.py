@@ -346,8 +346,6 @@ class _SlopeSelector:
                 best_c, tot = self.sure_pick(f)
                 if best_c > 0:
                     self.picks[f] = (best_c, np.array(self.per_fold[f]), np.array(self.per_err[f]) if self.bfold or self.reg_fast else np.zeros(np.shape(self.per_fold[f])))
-                if f == (RAW, False):
-                    self.model.slope_cv_ = tot / max(float(tot[0]), 1e-300)
             chosen = self.sure_among(keys, (RAW, False))
             if chosen is not None:
                 if self.model.task == 'binary' and self.model.weak_ and self.bfold:
