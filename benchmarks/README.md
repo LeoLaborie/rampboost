@@ -103,7 +103,7 @@ rm benchmarks/results/*.csv  # our results: the scripts keep the lines they find
 - `run.py` runs only the fits that have no line in `results/scores.csv`. You can stop it with Ctrl-C and start the same command again. To repeat one fit, delete its line.
 - The scripts refuse to mix versions in the result files. The version of rampboost ends with a checksum of its code, for example `0.1.0+1a2b3c4d`, because the code can change under the same number.
 - Kumo Tabular downloads its weights from Hugging Face the first time. Without `--python-kumo`, its lines say `not run`.
-- It starts the longest fits first, and no fit that would leave less than 3 GB of memory free.
+- It starts the longest fits first, keeps 3 GB of memory free, and prints one line per minute: fits done, fits left, time left.
 - `--models` and `--datasets` run a part of the benchmark. `--pilot` runs one fold of ten datasets and writes to `runs/pilot/`, not to `results/`.
 - Run `timing.py` on a machine that does nothing else.
 
