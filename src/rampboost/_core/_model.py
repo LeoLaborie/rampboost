@@ -567,7 +567,7 @@ class _RuleBooster:
                 fall = np.fmax(fall, (Lc[lo] - Lc[lo + ES_WIN]) / ES_WIN)
             return bool(np.all(Lc[kk - 1] - fall * left > thr))
 
-        for _ in range(self.cfg.max_rules):
+        for k in range(1, self.cfg.max_rules + 1):
             live = [ci for ci in range(nc) if not stopped[ci] and done[ci] < self.cfg.max_rules]
             if not live:
                 break
@@ -575,6 +575,8 @@ class _RuleBooster:
                 advance(ci)
             for ci in live:
                 stopped[ci] = stop_now(ci)
+            if k % 10 == 0:
+                self.cfg.monitor.step(f"rule paths: {k} rules")
         while True:
             redo = [
                 ci
@@ -877,7 +879,7 @@ class _RuleBooster:
         def stop_now(ci):
             return decide(lambda: can_stop(ci, decide(bar)))
 
-        for _ in range(self.cfg.max_rules):
+        for k in range(1, self.cfg.max_rules + 1):
             live = [ci for ci in range(nc) if not stopped[ci] and done[ci] < self.cfg.max_rules]
             if not live:
                 break
@@ -886,6 +888,8 @@ class _RuleBooster:
                 advance(ci)
             for ci in live:
                 stopped[ci] = stop_now(ci)
+            if k % 10 == 0:
+                self.cfg.monitor.step(f"rule paths: {k} rules")
         while True:
             redo = [ci for ci in range(nc) if done[ci] < self.cfg.max_rules and (not stop_now(ci))]
             if not redo:
@@ -1040,6 +1044,11 @@ class _RuleBooster:
             return
         sse_c = float(np.sum((yv - C) ** 2))
 
+        def learn(prior):
+            number = GP_PRIOR.index(prior) + 1
+            self.cfg.monitor.step(f"prototype rules: setting {number} of {len(GP_PRIOR)}")
+            return _gp_fit(X, y, st, m_max, None, GP_ITER, self.seed, prior, self.cfg.monitor)
+
         def held(cand, prior, iters, cut):
             parts = []
             part = 0.0
@@ -1074,7 +1083,7 @@ class _RuleBooster:
         if len(y) > GP_NMAX:
             rank = []
             for p in GP_PRIOR:
-                cands[p] = _gp_fit(X, y, st, m_max, None, GP_ITER, self.seed, p, self.cfg.monitor)
+                cands[p] = learn(p)
                 r = None if cands[p] is None else held(cands[p], p, 0, math.inf)
                 if r is not None:
                     rank.append((r[0], GP_PRIOR.index(p), p, r[1]))
@@ -1084,9 +1093,7 @@ class _RuleBooster:
                 order = []
         for prior in order:
             if prior not in cands:
-                cands[prior] = _gp_fit(
-                    X, y, st, m_max, None, GP_ITER, self.seed, prior, self.cfg.monitor
-                )
+                cands[prior] = learn(prior)
             cand = cands[prior]
             if cand is None:
                 continue
@@ -1139,6 +1146,7 @@ class _RuleBooster:
         ):
             return self
         ly = np.log(y)
+        self.cfg.monitor.step("trying a model of the logarithm of the target")
         alt = _RuleBooster(self.cfg)
         alt.loo_allowed = False
         alt._fit_core(X, ly, folds, cfg=self.cfg_)
@@ -1240,7 +1248,7 @@ class _RuleBooster:
         if cfg is not None and tuple(cfg) in configs:
             configs = [tuple(cfg)]
         self.cfg.monitor.step(
-            f"cross-validating rule paths: {n} rows, {_counted(len(specs), 'label')}, "
+            f"cross-validating rule paths: {n} rows, {_counted(len(specs), 'candidate condition')}, "
             f"{_counted(len(configs), 'setting')}, {len(folds)} folds"
         )
         loss, loss_f, more, paths, sel = self._stage1(
@@ -1275,14 +1283,13 @@ class _RuleBooster:
         fold_rules, use_swaps = self._try_swaps(
             P, X, alpha_ratio, ci, cols, depth_s, folds, h0, k_star, paths, specs, var_of, y
         )
-        self.cfg.monitor.step("moving label bounds")
+        self.cfg.monitor.step("moving the ends of the ramps")
         checks, fold_ab, refine_iter = self._choose_refinement(
             X, alpha_ratio, fold_rules, folds, h0, spec_of, y
         )
         self._decision_threshold(
             P, X, alpha_ratio, checks, fold_ab, fold_rules, folds, h0, refine_iter, y
         )
-        self.cfg.monitor.step("trying linear conclusions")
         (
             alpha_mult,
             appr,
@@ -1421,6 +1428,7 @@ class _RuleBooster:
             self.s1_run_ = None
             lean = None
         for fi, (tr, va) in enumerate(folds_s1):
+            self.cfg.monitor.step(f"rule paths: fold {fi + 1} of {len(folds)}")
             ytr = y[tr]
             scale = len(tr) * h0
             for v in vocabs:
@@ -1524,6 +1532,7 @@ class _RuleBooster:
             and self.cfg.ext_rules > self.cfg.max_rules
             and (k_star >= EXT_TRIGGER * self.cfg.max_rules)
         ):
+            self.cfg.monitor.step(f"trying up to {self.cfg.ext_rules} rules")
             depth_e = int(min(depth + EXT_DEPTH_ADD, max(self.cfg.ext_depth_max, depth)))
             loss_e = np.zeros((self.cfg.ext_rules, len(ALPHA_GRID)))
             loss_fe = np.zeros((len(folds), self.cfg.ext_rules, len(ALPHA_GRID)))
@@ -1531,6 +1540,7 @@ class _RuleBooster:
                 loss_e[:] = 0.0
                 ext_paths = []
                 for fi, (tr, va) in enumerate(folds):
+                    self.cfg.monitor.step(f"longer rule paths: fold {fi + 1} of {len(folds)}")
                     ytr = y[tr]
                     scale = len(tr) * h0
                     ctx = self._rctx(X[tr], P[tr], var_of, cols, specs)
@@ -1601,7 +1611,8 @@ class _RuleBooster:
                 if self.loo_allowed:
                     loss_h = np.zeros((self.cfg.ext_rules, len(ALPHA_GRID)))
                     loo_paths = []
-                    for tr, va in folds:
+                    for fi, (tr, va) in enumerate(folds):
+                        self.cfg.monitor.step(f"longer rule paths: fold {fi + 1} of {len(folds)}")
                         ytr = y[tr]
                         scale = len(tr) * h0
                         ctx = self._rctx(X[tr], P[tr], var_of, cols, specs)

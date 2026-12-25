@@ -488,13 +488,14 @@ RampBoostRegressor(compact=True, max_rules=6, verbose=1).fit(X_diabetes, y_diabe
 ```
 
 ```
-[rampboost     0.0 s] cross-validating rule paths: 442 rows, 636 labels, 6 settings, 10 folds
-[rampboost     0.5 s] chosen: 6 rules, at most 1 condition each
-...
-[rampboost     0.8 s] done: 6 rules
+[rampboost     0.0 s] cross-validating rule paths: 442 rows, 636 candidate conditions, 6 settings, 10 folds
+[rampboost     0.4 s] chosen: 6 rules, at most 1 condition each
+[rampboost     0.4 s] trying rule swaps
+[rampboost     0.4 s] moving the ends of the ramps
+[rampboost     0.6 s] fitting the final rules on all rows
+[rampboost     0.6 s] done: 6 rules
 ```
 
-- A label is a candidate condition, such as `bmi is high(23.2..34.3)`.
 - The longest step is usually the cross-validation at the start or, in full-mode regression, the last step, which learns the prototype rules. A lower `max_rules` shortens both.
 - Columns cost time too, and each category adds one. `OneHotEncoder(min_frequency=20)` groups the rare ones.
 - More threads help little on small data, and can make `fit` slower. To use all cores, run several fits at once, with `cross_val_score(..., n_jobs=-1)`.

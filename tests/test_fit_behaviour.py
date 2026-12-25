@@ -157,6 +157,27 @@ def test_progress_lines_in_the_singular(capsys):
     assert lines[-1].endswith("] done: 1 rule")
 
 
+LONG_STEPS = {
+    "full regressor": ["linear formulas: fold 10 of 10", "prototype rules: setting 4 of 4"],
+    "full classifier": ["linear formulas: form 6 of 6"],
+}
+
+
+@pytest.mark.parametrize("kind", LONG_STEPS)
+def test_long_steps_say_how_far_they_are(capsys, kind):
+    estimator, parameters, y = MODELS[kind]
+    estimator(**parameters, verbose=1).fit(X, y)
+    printed = capsys.readouterr().out
+    expected = ["rule paths: 10 rules", *LONG_STEPS[kind]]
+    assert [text for text in expected if f"] {text}\n" not in printed] == []
+
+
+def test_compact_fit_does_not_mention_the_steps_it_skips(capsys):
+    printed = " ".join(progress_lines(capsys, max_rules=2))
+    assert "linear" not in printed
+    assert "prototype" not in printed
+
+
 def test_a_step_that_failed_gives_a_warning(monkeypatch):
     core_fit = _estimators._RuleBooster.fit
 

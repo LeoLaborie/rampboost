@@ -253,6 +253,8 @@ class _SlopeSelector:
         if len(self.model.cfg.slope_grid) > 0 and (
             self.model.task == "regression" or self.model.cfg.binary_slopes
         ):
+            monitor = self.model.cfg.monitor
+            monitor.step("trying linear formulas")
             ci_ref = checks.index(refine_iter) if refine_iter in checks else 0
             self.n_s = len(self.model.cfg.slope_grid)
             keys = [(f, cen) for f in SLOPE_FORMS for cen in CENTRES]
@@ -303,6 +305,7 @@ class _SlopeSelector:
                     l0 = _loss(self.model.cfg, self.y[va], f0)
                     self.bfold.append((tr, va, Mtr, Mva, zs, rs, K, alpha, l0, f0, {}, th_b))
                     continue
+                monitor.step(f"linear formulas: fold {fi + 1} of {len(self.folds)}")
                 self.tsk_designs[fi] = (Mtr, Mva, zs, rs)
                 n_tr = len(tr)
                 MM = MMv = None
@@ -429,7 +432,8 @@ class _SlopeSelector:
             gone = set()
             if self.bfold:
                 ref = None
-                for key in keys:
+                for form, key in enumerate(keys, 1):
+                    monitor.step(f"linear formulas: form {form} of {len(keys)}")
                     lost_r = 0.0
                     for j_, fd in enumerate(self.bfold):
                         open_ = (n_rows - lost_b[key]) / n_rows >= SLOPE_WIN
