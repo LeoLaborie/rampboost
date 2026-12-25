@@ -249,15 +249,15 @@ def test_rules_of_the_exponential_part_continue_the_numbers():
         "intercept": -0.834,
         "rules": [rule(0.25, ramp("b", "low", 0, 2)), rule(-0.125, ramp("c", "high", 0, 2))],
     }
-    exported = regression(rule(2.0, ramp("a", "high", 0, 2)), PROTOTYPE, exp_part=part)
+    exported = regression(rule(2.0, ramp("a", "high", 0, 2)), PROTOTYPE, PROTOTYPE, exp_part=part)
     lines = rule_lines(exported, compact=False)
-    assert lines[0] == "Summary of a full model: 4 rules, rounded and shortened."
+    assert lines[0] == "Summary of a full model: 5 rules, rounded and shortened."
     assert lines[3:] == [
         "R1  +2.00  IF a is high(0..2)",
-        "R2: prototype rule, not shown.",
+        "R2 to R3: prototype rules, not shown.",
         "plus 0.472 x exp(-0.834 + the value of each rule below).",
-        "R3  +0.250  IF b is low(0..2)",
-        "R4  -0.125  IF c is high(0..2)",
+        "R4  +0.250  IF b is low(0..2)",
+        "R5  -0.125  IF c is high(0..2)",
     ]
 
 

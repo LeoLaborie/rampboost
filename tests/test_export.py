@@ -90,7 +90,7 @@ def fitted(case):
     """
     model, X, y = case()
     model.fit(X, y)
-    exported = json.loads(json.dumps(model.export_rules(), allow_nan=False))
+    exported = json.loads(json.dumps(model.export_rules()))
     rows = X.copy()
     rows[::7] = np.nan
     rows[1::7] = np.clip(rows[1::7], -1e300, 1e300) * 5
@@ -132,6 +132,12 @@ def test_the_six_models_use_every_part_of_the_format():
             used |= {slope["on"] for slope in rule.get("slopes", [])}
     kinds = {"high", "low", "missing", "shape", "near"}
     assert used == kinds | {"value", "rank", "offset"} | {"exp_part"}
+
+
+@every_case
+def test_export_has_no_infinity_and_no_nan(case):
+    model, _, _ = fitted(case)
+    json.dumps(model.export_rules(), allow_nan=False)  # raises an error if it finds one
 
 
 @every_case
