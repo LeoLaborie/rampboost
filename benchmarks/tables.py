@@ -2,7 +2,7 @@
 
 python benchmarks/tables.py            the tables of the benchmark page and of the guide
 python benchmarks/tables.py --readme   the numbers of the main README, by name
-python benchmarks/tables.py --check    only check that every fit has a score or a reason
+python benchmarks/tables.py --check    only check that the files are complete and by one version
 """
 
 import argparse
@@ -12,7 +12,8 @@ import sys
 from collections import Counter, defaultdict
 
 import numpy as np
-from run import COST, HERE, N_FOLDS, read_rows
+from models import MODELS
+from run import COST, HERE, N_FOLDS, NOT_FINAL, NOT_RUN, read_rows
 from timing import DATA
 
 TIE = 0.005  # a smaller difference in R² or macro F1 is a tie; set before the scores
@@ -28,7 +29,7 @@ OTHERS = {
 
 
 def problems(rows, names):
-    """Reasons not to trust the file: lines missing, repeated or incomplete, versions mixed."""
+    """Reasons not to trust scores.csv: lines missing, repeated, incomplete or not final."""
     found = []
     lines = Counter((row["dataset"], row["fold"], row["model"]) for row in rows)
     expected = {(name, str(k), model) for name in names for k in range(N_FOLDS) for model in COST}
@@ -37,16 +38,25 @@ def problems(rows, names):
             found.append(f"unknown line: {' '.join(key)}")
         elif lines[key] != 1:
             found.append(f"{lines[key]} lines instead of 1: {' '.join(key)}")
+    for row in rows:
+        key = f"{row['dataset']} {row['fold']} {row['model']}"
+        if bool(row["r2"] or row["f1_macro"]) == bool(row["reason"]):
+            found.append(f"needs a score or a reason, not both: {key}")
+        if row["reason"].endswith(NOT_FINAL):
+            found.append(f"to run again alone, with run.py: {key}")
+    return found
+
+
+def mixed_versions(rows):
+    """Packages with several versions in the result files."""
     versions = defaultdict(set)
     for row in rows:
-        versions[row["model"]].add(row["version"])
-        if bool(row["r2"] or row["f1_macro"]) == bool(row["reason"]):
-            key = f"{row['dataset']} {row['fold']} {row['model']}"
-            found.append(f"needs a score or a reason, not both: {key}")
-    for model, seen in versions.items():
-        if len(seen - {""}) > 1:
-            found.append(f"several versions of {model}: {', '.join(sorted(seen))}")
-    return found
+        versions[MODELS[row["model"]][1]].add(row["version"])
+    return [
+        f"several versions of {package}: {', '.join(sorted(seen - {''}))}"
+        for package, seen in versions.items()
+        if len(seen - {""}) > 1
+    ]
 
 
 def median_scores(rows):
@@ -66,6 +76,8 @@ def compare(scores, ours, other, names):
     A dataset that only the other model finished is a loss. One that it did not finish is not
     counted.
     """
+    if all(scores[name, other] is None for name in names):
+        return "no score", []
     better = tied = worse = 0
     differences = []
     for name in names:
@@ -116,11 +128,11 @@ def print_counts(datasets, scores):
     for title, metric, group in groups(datasets):
         everything = [dataset["name"] for dataset in group]
         unused = [dataset["name"] for dataset in group if dataset["used_to_develop"] == "no"]
+        parts = [("", everything)]
+        if len(unused) < len(everything):  # else, the same line twice
+            parts.append((f", the {len(unused)} not used to develop", unused))
         lines = []
-        for label, names in (
-            ("", everything),
-            (f", the {len(unused)} not used to develop", unused),
-        ):
+        for label, names in parts:
             for ours, mode in MODES.items():
                 cells = [compare(scores, ours, other, names)[0] for other in OTHERS]
                 lines.append([mode + label, *cells])
@@ -129,18 +141,36 @@ def print_counts(datasets, scores):
             lines.append([f"{mode}, median difference", *(percentile(gap, 50) for gap in gaps)])
         print(f"### {title}: {len(group)} datasets, {metric}\n")
         print_table(["", *(f"vs {name}" for name in OTHERS.values())], lines)
+        print_unfinished(scores, everything)
         change = compare(scores, COMPACT, FULL, everything)[1]
         median, low, high = (percentile(change, level) for level in (50, 10, 90))
         print(f"From full to compact mode, {metric} changed by {median} in the median.")
         print(f"For 80% of the datasets, the change was between {low} and {high}.\n")
 
 
+def print_unfinished(scores, names):
+    """Why the cells of one column do not add up to the number of datasets."""
+    unfinished = {model: sum(scores[name, model] is None for name in names) for model in COST}
+    absent = [
+        f"{unfinished[other]} for {name}" for other, name in OTHERS.items() if unfinished[other]
+    ]
+    if absent:
+        print(f"Datasets not counted, because the other model has no score: {', '.join(absent)}.")
+    print(
+        "Datasets that rampboost did not finish, counted as worse than each model that did: "
+        f"{unfinished[FULL]} in full mode, {unfinished[COMPACT]} in compact mode.\n"
+    )
+
+
 def print_failures(rows):
+    run = [row for row in rows if row["reason"] != NOT_RUN]
     folds = defaultdict(list)
-    for row in rows:
+    for row in run:
         if row["reason"]:
             folds[row["model"], row["dataset"], row["reason"]].append(row["fold"])
-    print(f"### Fits without a score: {sum(map(len, folds.values()))} of {len(rows)}\n")
+    print(f"### Fits without a score: {sum(map(len, folds.values()))} of {len(run)}\n")
+    if len(run) < len(rows):
+        print(f"{len(rows) - len(run)} other fits were not run.\n")
     lines = [[model, name, " ".join(k), why] for (model, name, why), k in sorted(folds.items())]
     print_table(["Model", "Dataset", "Folds", "Reason"], lines)
 
@@ -162,6 +192,12 @@ def print_datasets(datasets, scores):
 
 def print_speed(timing, cpu):
     print(f"### Training time and memory of one fit, on one core of an {cpu}\n")
+    print("- XGBoost and EBM run once with default settings, without tuning. The scores above are")
+    print("  those of a tuned XGBoost, which fits 51 models.")
+    print("- A fit under one minute is run three times, and the median is shown.")
+    print("- `friedman` is `make_friedman1` of scikit-learn, a simulated regression, and")
+    print("  `classification` is its `make_classification`, two simulated classes. The name gives")
+    print("  rows x columns. `spambase` is a table of PMLB: spam emails, two classes.\n")
     lines = [
         [row["data"], row["model"], seconds(row), row["peak_gb"], row["runs"]] for row in timing
     ]
@@ -196,7 +232,7 @@ def print_readme_numbers(datasets, rows, scores, timing, cpu):
         change = compare(scores, COMPACT, FULL, names)[1]
         for name, level in (("MEDIAN", 50), ("P10", 10), ("P90", 90)):
             numbers[f"COMPACT_{task}_{name}"] = percentile(change, level)
-    numbers["REG_KUMO_LOSSES"] = numbers["REG_KUMO"].split(" / ")[2]
+    numbers["REG_KUMO_LOSSES"] = numbers["REG_KUMO"].split(" / ")[-1]
     for marker, ours in (("N_UNFINISHED", FULL), ("N_UNFINISHED_COMPACT", COMPACT)):
         numbers[marker] = sum(scores[dataset["name"], ours] is None for dataset in datasets)
 
@@ -224,14 +260,15 @@ def main():
     arguments = parser.parse_args()
     results = HERE / "results"
     datasets, rows = read_rows(HERE / "datasets.csv"), read_rows(results / "scores.csv")
+    timing, max_rules = read_rows(results / "timing.csv"), read_rows(results / "max_rules.csv")
     found = problems(rows, [dataset["name"] for dataset in datasets])
+    found += mixed_versions(rows + timing + max_rules)
     if found:
-        sys.exit("\n".join([f"{len(found)} problems in scores.csv:", *found[:20]]))
+        sys.exit("\n".join([f"{len(found)} problems in results/:", *found[:20]]))
     if arguments.check:
         print(f"{len(rows)} lines, each with a score or a reason.")
         return
     scores = median_scores(rows)
-    timing = read_rows(results / "timing.csv")
     cpu = json.loads((results / "environment.json").read_text())["cpu"]
     if arguments.readme:
         print_readme_numbers(datasets, rows, scores, timing, cpu)
@@ -240,7 +277,7 @@ def main():
     print_failures(rows)
     print_datasets(datasets, scores)
     print_speed(timing, cpu)
-    print_max_rules(read_rows(results / "max_rules.csv"))
+    print_max_rules(max_rules)
 
 
 if __name__ == "__main__":
