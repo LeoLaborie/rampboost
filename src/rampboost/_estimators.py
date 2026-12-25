@@ -581,7 +581,8 @@ def _check_columns(X):
     if bad:
         shown = ", ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
         raise ValueError(
-            f"These columns are not numeric: {shown}. Encode them first, for example with "
+            f"These columns are not numeric: {shown}. If they hold numbers, convert them with "
+            "pandas.to_numeric. Otherwise encode them, for example with "
             f"sklearn.preprocessing.OneHotEncoder. Recipe: {_GUIDE}#text-and-category-columns"
         )
 
