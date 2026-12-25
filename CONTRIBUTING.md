@@ -43,16 +43,10 @@ If a change alters what the code in the README or the guide prints, run
 alter models, record them again with `uv run python tests/test_reference.py --write` and say so in
 the changelog.
 
-## Rules for the code in `src/rampboost/_core`
+## Where code goes
 
-In this folder:
-
-- every function, class and constant has a name that no other module of the folder uses;
-- modules import each other by name (`from ._search import _search`), without `as`;
-- no import inside a function, and no `warnings`, `logging`, `json`, `getattr` or `setattr`.
-
-`tests/test_core_layout.py` checks these rules. Input checks, warnings, thread limits and export
-belong in the modules outside `_core`.
+`src/rampboost/_core` holds the computation and only sees checked float64 arrays. Input checks,
+warnings, thread limits and export belong in the modules outside it.
 
 ## Versions
 
