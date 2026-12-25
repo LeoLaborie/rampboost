@@ -38,14 +38,13 @@ R2  -3.79  IF mean texture is low(18.8..21.6) AND worst concave points is low(0.
 - `low(685..1087)` is a ramp ([figure](../README.md#reading-a-rule)). It is worth 1 below 685, 0 above 1087, and follows a straight line in between: 0.5 at 886. `high` is the reverse. This number is called the membership: how much the row meets the condition, from 0 to 1.
 - `AND` multiplies. A row at 0.5 on the first condition and 0.8 on the second gets 0.4 times the points of the rule.
 - `1 / (1 + exp(-total))` is the probability of the class named on the first line.
-- A column with only two values reads `sex = 1`.
-- Two rules can use the same column. Add them up before you judge the column ([example](#a-regression-model)).
+- A column with only two values usually reads `sex = 1`.
 
-This is the text of a compact model. For a full model, `rules_text()` prints a summary and says so: it leaves out the linear formulas and only counts the prototype rules. There, `shape(8 points from 19.6 to 35.4)` is a line through 8 points instead of a ramp.
+For a full model, `rules_text()` prints a summary: it leaves out the linear formulas and only counts the prototype rules. There, `shape(8 points from 19.6 to 35.4)` is a line through 8 points instead of a ramp. A full model can be large: each rule can have two more numbers per column.
 
 ## A prediction, explained
 
-`explain_text` shows what each rule adds for one row. Here the 6-rule model of the README makes a mistake:
+`explain_text` shows what each rule of a compact model adds for one row. Here the 6-rule model of the README makes a mistake:
 
 ```python
 model = RampBoostClassifier(compact=True, max_rules=6).fit(X_train, y_train)
@@ -65,9 +64,7 @@ R3      -1.24  = 0.393 x -3.15   mean texture = 19.46, low(16.17..21.6)
 no effect: R6
 ```
 
-`0.904 x +4.33` is the membership times the points of the rule. The two area columns (R1, R4) speak for "malignant", the three other columns speak against it, and the total ends 0.6 above the limit. The probability of 0.65 says that it was a close call.
-
-`explain_text` takes one row at a time and needs a compact model.
+`0.904 x +4.33` is the membership times the points of the rule. The two area columns (R1, R4) speak for "malignant", the three others against it.
 
 ## A regression model
 
@@ -128,7 +125,7 @@ bmi 30: 206.2
 bmi 36: 259.9
 ```
 
-The four rules together raise the prediction by 96 between a bmi of 20 and 36. The dip near 30 comes from this sample and may be noise.
+Together, the four rules raise the prediction by 96 between a bmi of 20 and 36. The dip near 30 may be noise.
 
 ## Choose max_rules
 
@@ -153,7 +150,7 @@ at most  5 rules: RMSE 56.6
 at most  2 rules: RMSE 56.9
 ```
 
-Here, going from 10 rules to 2 raises the error by about 1%. `max_rules` is an upper limit, and the cross-validation inside `fit` often stops earlier.
+Here, going from 10 rules to 2 raises the error by about 1%.
 
 ## Text and category columns
 
@@ -190,6 +187,24 @@ R3  +2.69  IF site_north = 1 AND temperature is high(16.8..30.4)
 
 Together, the three rules add 10 points above 30 degrees, which is the effect we simulated.
 
+The rules see the encoded columns, so encode a row before you explain it:
+
+```python
+row = model[:-1].transform(batches.iloc[[3]])
+print(model[-1].explain_text(row))
+```
+
+```
+prediction 59.38
+start  +50.0
+R1     +3.54  = 0.888 x +3.99   site_north = 1; temperature = 29.58, high(23.9..30.3)
+R2     +3.34  = 1.000 x +3.34   site_north = 1; temperature = 29.58, high(20.06..25.9)
+R3     +2.54  = 0.943 x +2.69   site_north = 1; temperature = 29.58, high(16.8..30.4)
+```
+
+The exported rules use these columns too: a program that reads them must build `site_north` itself.
+
+- Conditions on categories often end in `= 0`. `site_north = 0` means any site but north, which can be most rows.
 - For a data frame, `fit` names the columns to convert. For a numpy array of text, the error is `could not convert string to float`.
 - If a text column holds numbers, use `pandas.to_numeric` instead.
 - Encode number codes too (1 = north, 2 = south). A ramp from 1 to 2 would treat them as sizes.
@@ -300,7 +315,7 @@ R5  -2.74  IF worst concavity is low(0.121..0.385, missing: 0.51)
 R6  -2.28  IF worst texture is low(21.4..29.4, missing: 0.51)
 ```
 
-If the absence itself is informative, a rule can say `IF x is missing`. This needs at least 5 training rows with the value and 5 without it.
+If the absence itself is informative, a rule can say `IF x is missing`. This needs at least 5 training rows with the value, and 5 or 2% of the rows without it, whichever is more.
 
 ## Change the threshold
 
@@ -355,11 +370,11 @@ True
 
 - Another version gives a warning, and its predictions may be wrong.
 - Never load a joblib or pickle file from someone you do not trust: loading it can run any code.
-- A full model can contain values and rows from the training data. Do not share it if they are private.
+- Every model contains values from the training data: often the ends of the ramps and, in a saved file, the smallest and largest value of each column. A full model can contain whole rows. Do not share it if they are private.
 
 ## Rules as JSON
 
-`export_rules()` returns the exact model as a dictionary. Use it to compute predictions in another language, or without rampboost.
+`export_rules()` returns the exact model as a dictionary, to compute predictions in another language or without rampboost.
 
 ```python
 import json
@@ -409,7 +424,7 @@ print(json.dumps(exported, indent=2))
 }
 ```
 
-[`examples/score_from_json.py`](../examples/score_from_json.py) reads this format, for compact and full models, with the Python standard library only. It prints one line per row, and an empty cell is a missing value:
+[`examples/score_from_json.py`](../examples/score_from_json.py) reads this format, for both modes, with the Python standard library only. Download it first, because the package does not contain it. It prints one line per row, and an empty cell is a missing value:
 
 ```python
 with open("rules.json", "w") as file:
@@ -432,7 +447,7 @@ python score_from_json.py rules.json rows.csv
 187.78193363943
 ```
 
-The value of a rule is the product of its memberships times its weight, plus its slopes if it has any:
+The value of a rule, and the total:
 
 ```
 value = product(memberships) * (weight + sum(slope * input))
@@ -462,7 +477,7 @@ Slopes. Only full models have them, and `shape` and `near` conditions as well.
 
 `min`, `max`, `mean` and `rank` are stored with the feature when a slope needs them.
 
-If `X` is an array, or if some column names are not text, the rules call the columns `x0`, `x1` and so on, by position. `predict` can then not check their order. `X.columns = X.columns.astype(str)` turns numbers into names.
+If `X` is an array, or if no column name is text, the rules call the columns `x0`, `x1` and so on, by position. `predict` can then not check their order. A mix of text and numbers is an error. In a data frame, `X.columns = X.columns.astype(str)` solves both.
 
 ## It takes too long
 
@@ -479,14 +494,16 @@ RampBoostRegressor(compact=True, max_rules=6, verbose=1).fit(X_diabetes, y_diabe
 [rampboost     0.8 s] done: 6 rules
 ```
 
-- The cross-validation at the start is usually the longest step. A lower `max_rules` shortens it.
-- More threads help little: on 569 to 3,000 rows, three threads cut the time by about a third at best. To use all cores, run several fits at once, with `cross_val_score(..., n_jobs=-1)`.
+- A label is a candidate condition, such as `bmi is high(23.2..34.3)`.
+- The longest step is usually the cross-validation at the start or, in full-mode regression, the last step, which learns the prototype rules. A lower `max_rules` shortens both.
+- Columns cost time too, and each category adds one. `OneHotEncoder(min_frequency=20)` groups the rare ones.
+- More threads help little on small data, and can make `fit` slower. To use all cores, run several fits at once, with `cross_val_score(..., n_jobs=-1)`.
 - Ctrl-C stops `fit` and loses the model, including the one from an earlier `fit` of the same object.
 
 ## What the rules do not say
 
 - They do not name causes. A rule on `worst area` says that this column helps the prediction, next to the other rules.
-- They are one description among several. On another sample of the same data, most rules change ([measured in the README](../README.md#known-limits)).
+- They are not the only description. On another sample of the same data, most rules change ([measured in the README](../README.md#known-limits)).
 - Their points do not rank the columns. A rule with many points may apply to few rows, and two columns that carry the same information share the points. For a ranking, use scikit-learn's `permutation_importance` on test rows.
 
 ## Parameters
@@ -497,9 +514,7 @@ RampBoostRegressor(compact=True, max_rules=6, verbose=1).fit(X_diabetes, y_diabe
 | `max_rules` | `None` | Largest number of rules, all kinds included. 1 to 30 with `compact=True`, else 1 to 200 for regression and 1 to 100 for classification. `None` means the largest allowed value |
 | `threshold` | `0.5` | Classifier only. A number between 0 and 1, or `"f1_macro"`. Changes `predict`, not the scores or probabilities |
 | `random_state` | `0` | Seed of the internal cross-validation. `None` gives a new seed at each `fit` |
-| `n_threads` | `1` | Largest number of threads for the linear algebra in `fit` and `predict`. It can lower the current setting, never raise it. `None` leaves the setting as it is |
+| `n_threads` | `1` | Largest number of threads for each linear algebra library, in `fit` and `predict`. numpy and scipy often bring one library each, so values above 1 can use more cores than that. It can lower the current setting, never raise it. `None` leaves the setting as it is |
 | `verbose` | `0` | Any other value prints progress. The model does not change |
-
-`groups` is an argument of `fit`: one identifier per row ([repeated measurements](#repeated-measurements)).
 
 The same data in the same row order, with the same settings, seed, library versions and machine, give the same model.
