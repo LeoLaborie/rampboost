@@ -54,10 +54,10 @@ Compact mode stops here.
 
 The first three additions are kept only if they lower the held-out error by a set margin.
 
-- Linear formulas: a rule can add `w_k + sum of v_kj * z_j` instead of `w_k`, where the `z_j` are the columns or their ranks. Rules that end with a linear formula come from Takagi and Sugeno [5]; Sugeno and Kang [6] studied how to choose the structure of such a model. Fitting the weights by least squares while a gradient method moves the conditions is also the idea of ANFIS [7].
+- Linear formulas: a rule can add `w_k + sum of v_kj * z_j` instead of `w_k`, where the `z_j` are the columns, their ranks, or both. Rules that end with a linear formula come from Takagi and Sugeno [5]; Sugeno and Kang [6] studied how to choose the structure of such a model. Fitting the weights by least squares while a gradient method moves the conditions is also the idea of ANFIS [7].
 - Longer models, in regression: if the cross-validation asks for 80 rules or more out of 100, the search goes on up to 200, with one more condition allowed per rule.
 - A model of the logarithm of the target, in regressions with positive targets that did not take the longer model. It is mixed with the first model or replaces it.
-- A Gaussian process, in regressions that did not take the longer model. It predicts a row from its similarity to training rows [8]. Similarity is a product of bell curves, one per column, so each of its reference rows (at most 100) can be written as a fuzzy rule [9]: `IF the row is near this training row`. Its share of the prediction, at most one half, comes from a least-squares fit on held-out predictions with weights that cannot be negative, as in stacked regressions [10].
+- A Gaussian process, in regressions that did not take the longer model. It predicts a row from its similarity to training rows [8]. Similarity is a product of bell curves, one per column, so each of its reference rows (at most 100) can be written as a fuzzy rule [9]: `IF the row is near this training row`, followed by a linear formula. Its share of the prediction, at most one half, comes from a least-squares fit on held-out predictions with weights that cannot be negative, as in stacked regressions [10].
 
 ## Cross-validation and groups
 
