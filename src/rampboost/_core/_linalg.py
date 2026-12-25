@@ -226,7 +226,6 @@ def _ut_tri(Q, h, pen, keep=False, QT=None):
         if Lc.flags.f_contiguous:
             return solve_triangular(Lc, hQT, lower=True, check_finite=False)
         # Lc is stored by rows, so Lc.T is stored by columns, as LAPACK wants: no copy
-        # Lc is stored by rows, so Lc.T is stored by columns, as LAPACK wants: no copy
         x, info = dtrtrs(Lc.T, hQT, lower=0, trans=1, unitdiag=0)
         if info != 0:
             return solve_triangular(Lc, hQT, lower=True, check_finite=False)
@@ -245,7 +244,6 @@ def _ut_tri(Q, h, pen, keep=False, QT=None):
 
 
 TRSM_BLOCK = 256
-# Matrix size -> do the blocks of _chol_inv give the digits of cho_solve?
 # Matrix size -> do the blocks of _chol_inv give the digits of cho_solve?
 _TRSM_OK = {}
 
