@@ -22,7 +22,7 @@ from sklearn.utils.validation import (
 
 from ._core._config import CV_FOLDS, SLOPE_GRID, _Monitor, _Settings
 from ._core._model import BeamFuzzyRuleBoosting
-from ._export import row_to_text, rules_to_dict, rules_to_text
+from ._export import counted, row_to_text, rules_to_dict, rules_to_text
 from ._threads import blas_threads, check_float32_products
 
 __version__ = version("rampboost")
@@ -225,7 +225,7 @@ class _BaseRampBoost(BaseEstimator):
         self._describe_columns(X)
         exported = rules_to_dict(core, self._stats, self._names())
         n_rules = len(exported["rules"]) + len(exported.get("exp_part", {}).get("rules", ()))
-        monitor.step(f"done: {n_rules} rules")
+        monitor.step(f"done: {counted(n_rules, 'rule')}")
         return n_rules
 
     def _describe_columns(self, X):
@@ -653,7 +653,7 @@ def _two_classes(y):
     counts = np.bincount(codes)
     if counts.min() < CV_FOLDS <= len(y):
         warnings.warn(
-            f"Class {labels[counts.argmin()]!r} has only {counts.min()} rows. The internal "
+            f"Class {labels[counts.argmin()]!r} has only {counted(counts.min(), 'row')}. The internal "
             f"{CV_FOLDS}-fold cross-validation cannot judge the model well.",
             UserWarning,
             stacklevel=3,

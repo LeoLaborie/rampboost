@@ -938,10 +938,10 @@ class BeamFuzzyRuleBoosting:
         configs = [(v, dpt) for v in vocabs for dpt in self.cfg.depths]
         if cfg is not None and tuple(cfg) in configs:
             configs = [tuple(cfg)]
-        self._step('cross-validating rule paths: %d rows, %d labels, %d settings, %d folds' % (n, len(specs), len(configs), len(folds)))
+        self._step('cross-validating rule paths: %d rows, %d labels, %d setting%s, %d folds' % (n, len(specs), len(configs), '' if len(configs) == 1 else 's', len(folds)))
         loss, loss_f, more, paths, sel = self._stage1(folds, Pv, X, configs, h0, members, n, specs, var_v, vocabs, y)
         P, ai, alpha_ratio, ci, cols, depth, k_star, spec_of, var_of, vocab = self._choose(Pv, configs, folds, h0, loss, loss_f, members, more, paths, sel, specs, var_v, y)
-        self._step('chosen: %d rules, at most %d condition%s each' % (k_star, depth, '' if depth == 1 else 's'))
+        self._step('chosen: %d rule%s, at most %d condition%s each' % (k_star, '' if k_star == 1 else 's', depth, '' if depth == 1 else 's'))
         alpha_ratio, depth_s, extended, k_final, k_star = self._extend(P, X, ai, alpha_ratio, ci, cols, depth, folds, h0, k_star, loss, loss_f, n, paths, specs, var_of, y)
         self._step('trying rule swaps')
         fold_rules, use_swaps = self._try_swaps(P, X, alpha_ratio, ci, cols, depth_s, folds, h0, k_star, paths, specs, var_of, y)
