@@ -1,3 +1,29 @@
+"""Small linear systems: the weights of a model, and what its rules already explain.
+
+The problem. Q is the design of the model: a column of ones, then one column of memberships per
+rule. h holds one positive weight per row (all ones in regression), H = diag(h), and D = diag(pen)
+holds the ridge penalties. Two questions come back at every step of a fit:
+
+- which weights w solve the ridge regression;
+- how much of a new column q the columns of Q already explain. The search subtracts this number from
+  the squared length of q, so that a rule gets no credit for repeating the others.
+
+The simple version:
+
+    A = Q'HQ + D                     one row and one column per weight
+    w = A^-1 c                       ridge weights (regression: c = Q'y)
+    A = L L'                         Cholesky factor, L is lower triangular
+    U' = L^-1 Q'H                    one row per column of Q
+    ||U'q||^2 = b'A^-1 b             the explained part of q, with b = Q'Hq
+    A^-1 = L'^-1 L^-1
+
+Why there is more than this: these systems are solved thousands of times, so some functions call
+LAPACK directly, or solve in float32 and then correct the result in float64. The others say what
+happens when A is singular, or nearly.
+
+``tests/test_core_ridge.py`` compares these functions with the formulas above.
+"""
+
 import functools
 import math
 
@@ -10,8 +36,11 @@ from ._config import BIG_ROWS, DUAL_REFINE, S4_REL
 
 
 def _solve1(H, g):
-    """np.linalg.solve(H, g) for a vector g, same bits (the same LAPACK dgesv, called
-    without numpy's copies); None where np.linalg.solve raises LinAlgError."""
+    """Solve H x = g for one vector g. None if H is singular.
+
+    This is the LAPACK routine behind np.linalg.solve, called without the checks that numpy adds. On
+    systems of a few rows, these checks cost as much as the solution.
+    """
     x, info = dgesv(H, g)[2:]
     if info != 0 or math.isnan(float(np.add.reduce(x))):
         try:
@@ -22,7 +51,11 @@ def _solve1(H, g):
 
 
 def _solve_lt(Lc, B):
-    """np.linalg.solve(Lc, B) (B: k x n), same bits and C order (see _solve1)."""
+    """Solve Lc X = B for a table B with one row per row of Lc. X is stored row by row.
+
+    Lc is triangular, but the solver is the general one of np.linalg.solve. _ut_tri uses a
+    triangular solver instead: faster, and equal up to rounding.
+    """
     x, info = dgesv(Lc, B)[2:]
     if info != 0 or math.isnan(float(np.add.reduce(x, axis=None))):
         return np.linalg.solve(Lc, B)
@@ -30,6 +63,11 @@ def _solve_lt(Lc, B):
 
 
 def _chol_ut(A, pen):
+    """Cholesky factor of A = Q'HQ + diag(pen).
+
+    If this fails because A is singular or nearly, it is tried again with a small number added to
+    the diagonal of A: 1e-8 times its trace, plus 1e-10.
+    """
     try:
         return np.linalg.cholesky(A)
     except np.linalg.LinAlgError:
@@ -37,20 +75,28 @@ def _chol_ut(A, pen):
 
 
 def _spm(X, CT):
+    """X @ C for a dense X and a sparse C, given ``CT`` = C' from _sorted_t."""
     return (CT @ X.T).T
 
 
 def _spv(x, CT):
+    """x @ C for a vector x and a sparse C, given ``CT`` = C' from _sorted_t."""
     return CT @ x
 
 
 def _smm(A, X):
+    """A @ X for a sparse A and a dense X."""
     return A @ X
 
 
 def _ut(Q, h, pen, QT=None):
-    """Return U' (k x n) with ||U'q||^2 = b'A^-1 b, b = Q'Hq, A = Q'HQ + diag(pen).
-    QT: Q' contiguous, if at hand (the products and solves are those of np.linalg)."""
+    """The matrix U' that measures what the columns of Q explain.
+
+    U' = L^-1 Q'H, where L is the Cholesky factor of A = Q'HQ + diag(pen). For any column q,
+    ||U'q||^2 = b'A^-1 b with b = Q'Hq.
+
+    Q is rows x k, and U' is k x rows. ``QT`` is Q' stored row by row, if the caller has it.
+    """
     hQT = (np.ascontiguousarray(Q.T) if QT is None else QT) * h
     A = Q.T @ hQT.T + np.diag(pen)
     Lc = _chol_ut(A, pen)
@@ -58,7 +104,14 @@ def _ut(Q, h, pen, QT=None):
 
 
 def _gs_add(E, r, m):
-    """Gram-Schmidt step (twice) on the rows E[:r]; returns the new row count."""
+    """Add the direction of a vector m to an orthonormal basis (a Gram-Schmidt step).
+
+    The basis is in the first r rows of E. The part of m along these rows is removed, twice because
+    once leaves rounding errors. What is left is scaled to length 1 and written in row r. If less
+    than 1e-7 of the length of m is left, m brings nothing new and E does not change.
+
+    Returns the number of rows of the basis.
+    """
     v = m - E[:r].T @ (E[:r] @ m)
     v -= E[:r].T @ (E[:r] @ v)
     nv = float(np.sqrt(v @ v))
@@ -69,7 +122,7 @@ def _gs_add(E, r, m):
 
 
 def _gs_basis(Q):
-    """Orthonormal rows spanning the columns of Q."""
+    """Orthonormal rows that span the columns of Q. A sum of earlier columns adds no row."""
     E = np.empty((Q.shape[1], Q.shape[0]))
     r = 0
     for j in range(Q.shape[1]):
@@ -78,6 +131,10 @@ def _gs_basis(Q):
 
 
 def _ridge_solve(G, c, pen):
+    """Solve (G + diag(pen)) w = c.
+
+    If the matrix is singular: the shortest of the least squares solutions.
+    """
     A = G + np.diag(pen)
     try:
         return np.linalg.solve(A, c)
@@ -86,6 +143,12 @@ def _ridge_solve(G, c, pen):
 
 
 def _ridge_chol(G, c, pen):
+    """Solve (G + diag(pen)) w = c with a float32 factor, then correct the result in float64.
+
+    Each correction solves again for what is left, c - A w, which is computed in float64. It stops
+    when a correction is below 1e-10 of w. If this takes more than ``DUAL_REFINE`` corrections, or
+    if the float32 factor fails, the whole solution is done in float64. None if that fails too.
+    """
     A = G + np.diag(pen)
     fac, info = spotrf(A.astype(np.float32), lower=1, clean=0, overwrite_a=1)
     if info == 0:
@@ -102,11 +165,21 @@ def _ridge_chol(G, c, pen):
 
 
 def _s4_err(r, fv):
+    """Margin for a held-out loss r that comes from an approximate solution.
+
+    ``fv`` holds the held-out predictions. The margin is ``S4_REL`` * (|r| + ||fv||^2). It is a
+    choice, not a proven bound. A comparison closer than this margin is made again with exact
+    solutions.
+    """
     return S4_REL * (abs(r) + float(fv @ fv))
 
 
 def _sorted_t(C):
-    """C' in csr with sorted indices (for _spm / _spv)."""
+    """C' as a sparse matrix stored by rows, for _spm and _spv.
+
+    The column numbers of each row are sorted, which fixes the order of the sums, and so their
+    rounding.
+    """
     CT = C.T.tocsr()
     CT.sort_indices()
     return CT
@@ -114,9 +187,16 @@ def _sorted_t(C):
 
 @functools.lru_cache(maxsize=1)
 def _gemm_tile():
-    """Row tile T: aligned row tiles of A @ B keep the bits of the full product.
+    """Number of rows T such that rows can be computed by groups of T with an unchanged rounding.
 
-    None if no size does, as with several threads. Then the search skips a shortcut."""
+    BLAS computes a product A @ B by blocks of rows, and the last digits of a row depend on its
+    place in the block. Take only the rows j T to (j + 1) T - 1 of A: with a good T, their product
+    with B has exactly the digits of the full product. The search can then recompute some rows of a
+    float32 product instead of all. T depends on the BLAS and on the processor, so it is found by
+    trial, on three random products of different sizes.
+
+    None if no size works, as with several threads. The search then skips this shortcut.
+    """
     rng = np.random.default_rng(0)
     for T in (12, 8, 16, 4, 24, 6):
         ok = True
@@ -132,13 +212,21 @@ def _gemm_tile():
 
 
 def _ut_tri(Q, h, pen, keep=False, QT=None):
-    """_ut by a triangular solve; (Lc, hQ) past BIG_ROWS (_search_hb)."""
+    """_ut with a triangular solver: faster, and equal up to rounding.
+
+    From ``BIG_ROWS`` rows on, U' is not computed. In its place comes the pair (Lc, hQ), with hQ =
+    HQ: whoever needs a product U'X computes Lc^-1 (hQ'X), which costs less when X has few columns.
+
+    With ``keep``, returns (U' or this pair, Lc, hQ).
+    """
     if Q.shape[0] < BIG_ROWS and (not keep):
         hQT = (np.ascontiguousarray(Q.T) if QT is None else QT) * h
         A = Q.T @ hQT.T + np.diag(pen)
         Lc = _chol_ut(A, pen)
         if Lc.flags.f_contiguous:
             return solve_triangular(Lc, hQT, lower=True, check_finite=False)
+        # Lc is stored by rows, so Lc.T is stored by columns, as LAPACK wants: no copy
+        # Lc is stored by rows, so Lc.T is stored by columns, as LAPACK wants: no copy
         x, info = dtrtrs(Lc.T, hQT, lower=0, trans=1, unitdiag=0)
         if info != 0:
             return solve_triangular(Lc, hQT, lower=True, check_finite=False)
@@ -157,11 +245,22 @@ def _ut_tri(Q, h, pen, keep=False, QT=None):
 
 
 TRSM_BLOCK = 256
+# Matrix size -> do the blocks of _chol_inv give the digits of cho_solve?
+# Matrix size -> do the blocks of _chol_inv give the digits of cho_solve?
 _TRSM_OK = {}
 
 
 def _chol_inv(Lc):
-    """cho_solve((Lc, True), I), first solve by blocks (same bits, checked)."""
+    """A^-1 from the Cholesky factor Lc of A.
+
+    The plain way is cho_solve on the identity matrix: Lc X = I, then Lc' Z = X. X is lower
+    triangular, so for each block of ``TRSM_BLOCK`` columns the first system can start at the first
+    row that is not zero.
+
+    Matrices of at most ``TRSM_BLOCK`` rows are solved the plain way. Above, the first call for each
+    size also computes the plain way. The blocks are used for this size only if both results were
+    equal to the last digit.
+    """
     n = Lc.shape[0]
     ok = _TRSM_OK.get(n)
     if n <= TRSM_BLOCK or ok is False:
