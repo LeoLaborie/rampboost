@@ -65,7 +65,7 @@ def test_path_of_rules_is_extended_only_when_more_rules_help(limit, extended):
     X = rng.integers(0, 2, (300, 6)).astype(float)
     y = X @ np.array([3.0, 2.0, -2.0, 1.5, 1.0, 0.0]) + 0.1 * rng.normal(size=300)
     settings = _Settings("regression", 0, limit, 12, slope_grid=(), gp_on=False, log_target=False)
-    core = _model.BeamFuzzyRuleBoosting("regression", None, 0, settings)
+    core = _model._RuleBooster(settings)
     core.fit(X, y)
     assert core.extended_ == extended
     assert np.std(y - core.predict(X)) < 0.15

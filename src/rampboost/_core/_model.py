@@ -71,7 +71,6 @@ from ._config import (
     SELECT_TOL,
     VOCABS,
     _counted,
-    _Settings,
 )
 from ._grow import (
     _DepthFamily,
@@ -117,13 +116,11 @@ from ._trackers import (
 from ._validation import _folds, _heldout_loss, _lean_setup, _oof_paths, _oof_pipeline, _path_losses
 
 
-class BeamFuzzyRuleBoosting:
-    def __init__(self, task, n_classes, seed, cfg=None):
-        if task not in ("binary", "regression"):
-            raise ValueError("task " + str(task) + " not supported")
-        self.task = task
-        self.n_classes = n_classes
-        self.seed = 0 if seed is None else abs(int(seed))
+class _RuleBooster:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.task = cfg.task
+        self.seed = cfg.seed
         self.slopes_ = None
         self.cst_ = [0, 0, 0, 0]
         self.zstats_ = None
@@ -144,7 +141,6 @@ class BeamFuzzyRuleBoosting:
         self.s1_decide_ = None
         self.s1_run_ = None
         self.big_reg_ = False
-        self.cfg = cfg if cfg is not None else _Settings(task=task, seed=self.seed)
 
     def _grow(
         self,
@@ -1184,7 +1180,7 @@ class BeamFuzzyRuleBoosting:
         ):
             return self
         ly = np.log(y)
-        alt = BeamFuzzyRuleBoosting(self.task, self.n_classes, self.seed, self.cfg)
+        alt = _RuleBooster(self.cfg)
         alt.loo_allowed = False
         alt._fit_core(X, ly, folds, cfg=self.cfg_)
         if not alt.oof_:

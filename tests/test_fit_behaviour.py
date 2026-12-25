@@ -158,13 +158,13 @@ def test_progress_lines_in_the_singular(capsys):
 
 
 def test_a_step_that_failed_gives_a_warning(monkeypatch):
-    core_fit = _estimators.BeamFuzzyRuleBoosting.fit
+    core_fit = _estimators._RuleBooster.fit
 
     def fit_with_a_failed_step(core, *data):
         core_fit(core, *data)
         core.cfg.monitor.failed("prototype rules", ValueError("no solution"))
 
-    monkeypatch.setattr(_estimators.BeamFuzzyRuleBoosting, "fit", fit_with_a_failed_step)
+    monkeypatch.setattr(_estimators._RuleBooster, "fit", fit_with_a_failed_step)
     message = r"A fitting step failed and was skipped \(prototype rules: no solution\)\. The model "
     with pytest.warns(RuntimeWarning, match=message):
         model = small_regressor().fit(X, Y)

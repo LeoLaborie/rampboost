@@ -21,7 +21,7 @@ from sklearn.utils.validation import (
 )
 
 from ._core._config import CV_FOLDS, SLOPE_GRID, _counted, _Monitor, _Settings
-from ._core._model import BeamFuzzyRuleBoosting
+from ._core._model import _RuleBooster
 from ._export import row_to_text, rules_to_dict, rules_to_text
 from ._threads import blas_threads, check_float32_products
 
@@ -209,9 +209,7 @@ class _BaseRampBoost(BaseEstimator):
             groups = _check_groups(groups, X)
 
         monitor = _Monitor(_progress_printer() if self.verbose else None)
-        core = BeamFuzzyRuleBoosting(
-            settings.task, 2, settings.seed, dataclasses.replace(settings, monitor=monitor)
-        )
+        core = _RuleBooster(dataclasses.replace(settings, monitor=monitor))
         with _computing(self.n_threads):
             check_float32_products()
             core.fit(X, y, groups)
