@@ -140,6 +140,6 @@ This is version 0.1.0, a first release, maintained by one person. [Bug reports](
 - [Guide](https://github.com/LeoLaborie/rampboost/blob/main/docs/guide.md): recipes, parameters, the JSON format
 - [How it works, with references](https://github.com/LeoLaborie/rampboost/blob/main/docs/how-it-works.md)
 
-The closest published method we know is [orthogonal gradient boosting](https://arxiv.org/abs/2402.15691) (Yang et al., 2024), which learns rules with hard cut-offs. Independent implementation, written from the published literature on fuzzy rules and boosting. Not affiliated with any commercial product.
+The closest published method we know is [orthogonal gradient boosting](https://arxiv.org/abs/2402.15691) (Yang et al., 2024), which learns rules with hard cut-offs. rampboost builds on published work on fuzzy rules and boosting, listed in [How it works](https://github.com/LeoLaborie/rampboost/blob/main/docs/how-it-works.md#references). It is an independent project, not affiliated with any commercial product.
 
 License: [Apache-2.0](https://github.com/LeoLaborie/rampboost/blob/main/LICENSE).
