@@ -141,6 +141,18 @@ class _BaseRampBoost(BaseEstimator):
             self.export_rules(), checked[0], self._two_values, self._had_missing, predicted
         )
 
+    def _start_fit(self, task):
+        """Check the parameters, then forget the previous fit.
+
+        A wrong parameter leaves the fitted model as it was. After that, a fit that stops early,
+        on wrong data or on Ctrl-C, leaves no model: the old rules would otherwise answer under
+        the new class labels or column names.
+        """
+        _check_n_threads(self.n_threads)
+        settings = self._settings(task)
+        vars(self).pop("n_rules_", None)  # check_is_fitted looks for this attribute
+        return settings
+
     def _settings(self, task):
         """Translate the constructor parameters for the core."""
         if not isinstance(self.compact, bool | np.bool_):
@@ -180,10 +192,11 @@ class _BaseRampBoost(BaseEstimator):
             return int(self.random_state)
         return int(generator.randint(2**31 - 1))
 
-    def _fit(self, task, X, y, groups):
-        """The part of fit that both estimators share. X and y are already checked."""
-        settings = self._settings(task)
-        _check_n_threads(self.n_threads)
+    def _fit(self, settings, X, y, groups):
+        """The part of fit that both estimators share. X and y are already checked.
+
+        Returns the number of rules. The caller stores it last, because it marks a complete fit.
+        """
         if len(X) < CV_FOLDS:
             raise ValueError(
                 f"n_samples={len(X)} is too small: at least {CV_FOLDS} rows are needed, because "
@@ -194,7 +207,7 @@ class _BaseRampBoost(BaseEstimator):
 
         monitor = _Monitor(_progress_printer() if self.verbose else None)
         core = BeamFuzzyRuleBoosting(
-            task, 2, settings.seed, dataclasses.replace(settings, monitor=monitor)
+            settings.task, 2, settings.seed, dataclasses.replace(settings, monitor=monitor)
         )
         with _computing(self.n_threads):
             check_float32_products()
@@ -212,9 +225,9 @@ class _BaseRampBoost(BaseEstimator):
         self._compact = bool(self.compact)
         self._describe_columns(X)
         exported = rules_to_dict(core, self._stats, self._names())
-        self.n_rules_ = len(exported["rules"]) + len(exported.get("exp_part", {}).get("rules", ()))
-        monitor.step(f"done: {self.n_rules_} rules")
-        return self
+        n_rules = len(exported["rules"]) + len(exported.get("exp_part", {}).get("rules", ()))
+        monitor.step(f"done: {n_rules} rules")
+        return n_rules
 
     def _describe_columns(self, X):
         """Keep what the texts and the export need to know about the training columns."""
@@ -337,13 +350,15 @@ class RampBoostRegressor(RegressorMixin, _BaseRampBoost):
         self : RampBoostRegressor
             The fitted estimator.
         """
+        settings = self._start_fit("regression")
         _check_columns(X)
         X, y = validate_data(
             self, X, y, dtype=np.float64, ensure_all_finite="allow-nan", y_numeric=True
         )
         y = np.asarray(y, dtype=np.float64)
         _warn_about_scale(y)
-        return self._fit("regression", X, y, groups)
+        self.n_rules_ = self._fit(settings, X, y, groups)
+        return self
 
     def predict(self, X):
         """Predict the target.
@@ -482,15 +497,17 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
             The fitted estimator.
         """
         _check_threshold(self.threshold)
+        settings = self._start_fit("binary")
         _check_columns(X)
         X, y = validate_data(self, X, y, dtype=np.float64, ensure_all_finite="allow-nan")
         self.classes_, codes = _two_classes(y)
-        self._fit("binary", X, codes.astype(np.float64), groups)
+        n_rules = self._fit(settings, X, codes.astype(np.float64), groups)
         if self.threshold == "f1_macro":
             self._score_threshold = float(self._model.threshold_)
         else:
             self._score_threshold = float(np.log(self.threshold) - np.log1p(-self.threshold))
         self.threshold_ = float(1.0 / (1.0 + np.exp(-self._score_threshold)))
+        self.n_rules_ = n_rules
         return self
 
     def decision_function(self, X):
