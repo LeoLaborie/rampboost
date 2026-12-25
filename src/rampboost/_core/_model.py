@@ -4,7 +4,7 @@ import math
 import numpy as np
 from ._candidates import _CertFail, _CertProj, _IncProj
 from ._conclusions import _centres, _curve_opt, _dual_ridge, _dual_ridge_coef, _klr_exact, _plr, _press, _primal, _rank_stats, _slope_gram, _slope_inputs, _tsk_design, _tsk_exact, _tsk_pen, _z_stats
-from ._config import ALPHA_GEN, ALPHA_GRID, BAR_REJ, BEAM, BIG_REG_ROWS, BIG_ROWS, BOTH, COARSE, COMPACT_TOL, ES_CAP, ES_KMIN, ES_MEM, ES_MEM_REG, ES_TREND, ES_WIN, EXTRAP_MIN, EXTRAP_REPS, EXT_DEPTH_ADD, EXT_TOL, EXT_TRIGGER, EXT_WIN, GP_FOLD_ITER, GP_ITER, GP_NMAX, GP_PRIOR, GP_PROTO, GP_ROOM, GP_TRIM, GP_WMAX, HATS_MAX, HIGH, LEV_MAX, LEV_POWER, LOG_CLIP, LOG_TOL, LOG_WIN, LOW, MAX_COND, MISSING, NOVELTY_MIN, PEN0, PRESS_STEP, RANK, RAW, REFINE_ROUNDS, REFINE_TOL, REFINE_WIN, SELECT_TOL, SE_MULT, SLOPE_PRINT, TEXT_MAX, VOCABS, _Settings
+from ._config import ALPHA_GEN, ALPHA_GRID, BAR_REJ, BEAM, BIG_REG_ROWS, BIG_ROWS, COARSE, COMPACT_TOL, ES_CAP, ES_KMIN, ES_MEM, ES_MEM_REG, ES_TREND, ES_WIN, EXTRAP_MIN, EXTRAP_REPS, EXT_DEPTH_ADD, EXT_TOL, EXT_TRIGGER, EXT_WIN, GP_FOLD_ITER, GP_ITER, GP_NMAX, GP_PRIOR, GP_PROTO, GP_ROOM, GP_TRIM, GP_WMAX, HATS_MAX, HIGH, LEV_MAX, LEV_POWER, LOG_CLIP, LOG_TOL, LOG_WIN, MAX_COND, MISSING, NOVELTY_MIN, PEN0, PRESS_STEP, RAW, REFINE_ROUNDS, REFINE_TOL, REFINE_WIN, SELECT_TOL, SE_MULT, VOCABS, _Settings
 from ._grow import _DepthFamily, _PathState, _family_steps, _grow_inc, _grow_lean, _grow_steps, _replay_steps, _swap
 from ._hat import _HatInc, _big_hb, _hat_design, _lean_context
 from ._kernel import _gp_fit, _gp_stats, _gp_values
@@ -939,7 +939,7 @@ class BeamFuzzyRuleBoosting:
         self._step('cross-validating rule paths: %d rows, %d labels, %d settings, %d folds' % (n, len(specs), len(configs), len(folds)))
         loss, loss_f, more, paths, sel = self._stage1(folds, Pv, X, configs, h0, members, n, specs, var_v, vocabs, y)
         P, ai, alpha_ratio, ci, cols, depth, k_star, spec_of, var_of, vocab = self._choose(Pv, configs, folds, h0, loss, loss_f, members, more, paths, sel, specs, var_v, y)
-        self._step('chosen: %d rules, up to %d conditions' % (k_star, depth))
+        self._step('chosen: %d rules, at most %d condition%s each' % (k_star, depth, '' if depth == 1 else 's'))
         alpha_ratio, depth_s, extended, k_final, k_star = self._extend(P, X, ai, alpha_ratio, ci, cols, depth, folds, h0, k_star, loss, loss_f, n, paths, specs, var_of, y)
         self._step('trying rule swaps')
         fold_rules, use_swaps = self._try_swaps(P, X, alpha_ratio, ci, cols, depth_s, folds, h0, k_star, paths, specs, var_of, y)
@@ -1459,111 +1459,3 @@ class BeamFuzzyRuleBoosting:
         if self.task == 'regression':
             return F
         return (F >= self.threshold_).astype(int)
-
-    def rules_text(self):
-        """Rules of the rule model, then the prototype rules of the kernel member:
-        "x about c~s" has membership exp(-(x - c)^2 / (2 s^2)), missing x = mean."""
-        if self.gp_ is None:
-            return self._rules_text()
-        mem = self.gp_
-        wc, wg = self.gp_w_
-        out = list(self._rules_text()) if wc > 0.0 else []
-        m, s, ok = mem['st']
-        cols = np.flatnonzero(ok)[mem['act']]
-        sw = mem['sw']
-        order = np.argsort(-sw)
-        head = f"[kernel model G: y = {wc:.5g} * (rule model) + {wg * mem['mu']:.6g} + sum of G rules] "
-        for c, (u, cf) in enumerate(zip(mem['U'], mem['coef'])):
-            sl = wg * cf[1:] * sw / s[cols]
-            w0 = wg * (cf[0] - float(cf[1:] @ u)) - float(sl @ m[cols])
-            text = ' AND '.join((f'x{cols[k]} about {m[cols[k]] + s[cols[k]] * u[k] / sw[k]:.6g}~{s[cols[k]] / sw[k]:.5g}' for k in order))
-            if c == 0:
-                text = head + text
-            tail = f' THEN {w0:+.8g}' + ''.join((f' {sl[k]:+.7g}*x{cols[k]}' for k in order))
-            if len(text) + len(tail) > TEXT_MAX:
-                text = text[:max(0, TEXT_MAX - len(tail) - 3)] + '...'
-            out.append((text + tail)[:TEXT_MAX])
-        return out
-
-    def _rules_text(self):
-        """Rules in raw units; a TSK-1 conclusion reads w0 + sum v_j * x_j[min..max] (x_j
-        clipped to its training range, missing = mean) and/or sum u_j * rg(x_j), rg the
-        standardised rank-Gauss score. With a log target, prediction = c * exp(F)."""
-        if self.log_target_:
-            out = list(self.log_model_.rules_text())
-            if out:
-                head = f'[log model B: y_B = {self.log_factor_:.5g} * exp(sum of B rules)] '
-                out[0] = (head + out[0])[:TEXT_MAX]
-            if self.log_mode_ == 'stack':
-                self.log_target_ = False
-                try:
-                    add = list(self._rules_text())
-                finally:
-                    self.log_target_ = True
-                if add:
-                    head = f'[additive model A: y = {self.add_weight_:.5g} * (sum of A rules) + y_B] '
-                    add[0] = (head + add[0])[:TEXT_MAX]
-                out = add + out
-            return out
-        out = []
-        if self.c_labels_ is not None:
-            for rule, w in zip(self.c_rules_, self.c_weights_):
-                conds = []
-                for l in rule:
-                    lab = self.c_labels_[l]
-                    j, kind = (lab[0], lab[1])
-                    if kind == MISSING:
-                        conds.append(f'x{j} is missing')
-                    elif kind == HIGH:
-                        conds.append(f'x{j} is high({lab[2]:.4g}..{lab[3]:.4g})')
-                    elif kind == LOW:
-                        conds.append(f'x{j} is low({lab[2]:.4g}..{lab[3]:.4g})')
-                    else:
-                        pts = ' '.join((f'{x:.4g}:{v:.3g}' for x, v in zip(lab[2], lab[3])))
-                        conds.append(f'x{j} is shape({pts} nan:{lab[4]:.3g})')
-                text = ' AND '.join(conds)
-                tail = f' THEN {w:+.3f}'
-                if len(text) + len(tail) > TEXT_MAX:
-                    text = text[:TEXT_MAX - len(tail) - 3] + '...'
-                out.append(text + tail)
-            return out
-        for k, (rule, w) in enumerate(zip(self.rules_, self.weights_)):
-            conds = []
-            for l in rule:
-                j, kind, a, b, _ = self.specs_[l]
-                if kind == MISSING:
-                    conds.append(f'x{j} is missing')
-                elif kind == HIGH:
-                    conds.append(f'x{j} is high({a:.4g}..{b:.4g})')
-                else:
-                    conds.append(f'x{j} is low({a:.4g}..{b:.4g})')
-            concl = f'{w:+.3f}'
-            if self.slopes_ is not None:
-                m, s, lo, hi = self.zstats_
-                d = m.size
-                v = self.slopes_[k]
-                bar = SLOPE_PRINT * max(1.0, abs(w))
-                terms = []
-                w0 = w
-                if self.form_ in (RAW, BOTH):
-                    vr = v[:d]
-                    big = np.flatnonzero(np.abs(vr) * np.maximum(hi - lo, 0.0) > bar)
-                    w0 = w - float(np.sum(vr[big] * m[big] / s[big]))
-                    for j in big:
-                        j = int(j)
-                        terms.append((abs(vr[j]) * (hi[j] - lo[j]), f' {vr[j] / s[j]:+.4g}*x{j}[{m[j] + s[j] * lo[j]:.4g}..{m[j] + s[j] * hi[j]:.4g}]'))
-                if self.form_ in (RANK, BOTH):
-                    vg = v[-d:]
-                    for j, st in enumerate(self.rstats_):
-                        if st is None:
-                            continue
-                        span = float(st[1].max() - st[1].min())
-                        if abs(vg[j]) * span > bar:
-                            terms.append((abs(vg[j]) * span, f' {vg[j]:+.4g}*rg(x{j})'))
-                terms.sort(key=lambda t: -t[0])
-                concl = f'{w0:+.3f}' + ''.join((t[1] for t in terms))
-            out.append(' AND '.join(conds) + ' THEN ' + concl)
-        return out
-
-def make_model(task, n_classes, seed):
-    return BeamFuzzyRuleBoosting(task, n_classes, seed)
