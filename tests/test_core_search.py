@@ -410,8 +410,8 @@ def test_search_in_the_ramp_basis_only_finds_an_equal_rule(many_rows, monkeypatc
         assert_as_good(problem, step, found)
 
 
-# Many rows. From 3000 rows (regression) or 10,000 rows (classification), other functions grow the
-# rules. Lower limits select them on a small table.
+# Many rows. Above 3000 rows (regression) or from 10,000 rows (classification), other functions grow
+# the rules. Lower limits select them on a small table.
 
 
 def set_limits(monkeypatch, **limits):
