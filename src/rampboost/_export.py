@@ -236,19 +236,25 @@ def _rule_lines(rules, first, two_values, had_missing):
 
 
 def _condition_text(condition, two_values, had_missing):
-    name, kind = condition["feature"], condition["kind"]
+    name, kind = _one_line(condition["feature"]), condition["kind"]
     if kind == "missing":
         return f"{name} is missing"
     if kind == "shape":
         return f"{name} is shape({_shape_points(condition['x'], condition['membership'])})"
     start, end = condition["start"], condition["end"]
-    missing = f"missing: {condition['if_missing']:.2f}" if had_missing.get(name) else ""
+    had_some = had_missing.get(condition["feature"])
+    missing = f"missing: {condition['if_missing']:.2f}" if had_some else ""
     met_by = _only_value(condition, two_values)
     if met_by is not None:
         text = f"{name} = {_number(met_by)}"
         return f"{text} ({missing})" if missing else text
     ramp = f"{_number(start, end - start)}..{_number(end, end - start)}"
     return f"{name} is {kind}({ramp}, {missing})" if missing else f"{name} is {kind}({ramp})"
+
+
+def _one_line(name):
+    """A column name without line breaks, which would cut a rule in two. Quoted if blank."""
+    return " ".join(name.split()) or repr(name)
 
 
 def _only_value(condition, two_values):
@@ -316,7 +322,7 @@ def _outcome_line(exported, total, predicted):
 
 def _reading(condition, value, two_values):
     """The value of one row, next to a condition that it meets at least in part."""
-    name = condition["feature"]
+    name = _one_line(condition["feature"])
     if math.isnan(value):
         if condition["kind"] == "missing":
             return f"{name} is missing"
