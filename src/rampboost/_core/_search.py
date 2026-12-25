@@ -26,7 +26,7 @@ from ._config import (
     HQ_LOW_MAX,
 )
 from ._hat import _bar_hat, _bar_rej, _cov_bad, _hat_proj, _hat_sq, _hq_low
-from ._linalg import GEMM_TILE, _smm, _spm, _spv
+from ._linalg import _gemm_tile, _smm, _spm, _spv
 
 
 def _um(M, Ut):
@@ -202,7 +202,7 @@ def _search(
                     lvl_best,
                     level == depth,
                 )
-                if isinstance(ok, dict) or ok is None or GEMM_TILE is None:
+                if isinstance(ok, dict) or ok is None or _gemm_tile() is None:
                     break
                 ok -= set(np.flatnonzero(done).tolist())
                 if not ok or 2 * (done.sum() + len(ok)) > nb:

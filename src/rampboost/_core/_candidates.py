@@ -3,7 +3,7 @@ import math
 import numpy as np
 
 from ._config import BEAM, BEAM_CAP, CERT_DRIFT, NOVELTY_MIN
-from ._linalg import GEMM_TILE
+from ._linalg import _gemm_tile
 
 
 def _var_mask(beam, var_of):
@@ -188,7 +188,7 @@ def _exact_rows(bs, M, Ut, Phi32, nb):
     """Exact float32 projections of _search for the beam members bs."""
     k1 = Ut.shape[0]
     R = nb * k1
-    T = GEMM_TILE
+    T = _gemm_tile()
     last = R // T * T
     tiles = set()
     for b in bs:

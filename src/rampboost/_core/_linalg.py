@@ -1,3 +1,4 @@
+import functools
 import math
 
 import numpy as np
@@ -111,8 +112,11 @@ def _sorted_t(C):
     return CT
 
 
+@functools.lru_cache(maxsize=1)
 def _gemm_tile():
-    """Row tile T: aligned row tiles of A @ B keep the bits of the full product."""
+    """Row tile T: aligned row tiles of A @ B keep the bits of the full product.
+
+    None if no size does, as with several threads. Then the search skips a shortcut."""
     rng = np.random.default_rng(0)
     for T in (12, 8, 16, 4, 24, 6):
         ok = True
@@ -125,9 +129,6 @@ def _gemm_tile():
         if ok:
             return T
     return None
-
-
-GEMM_TILE = _gemm_tile()
 
 
 def _ut_tri(Q, h, pen, keep=False, QT=None):

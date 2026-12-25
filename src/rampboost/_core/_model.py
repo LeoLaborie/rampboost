@@ -96,7 +96,7 @@ from ._labels import (
     _rule_matrix,
     _rule_rows,
 )
-from ._linalg import GEMM_TILE, _gs_add, _ridge_solve, _ut
+from ._linalg import _gemm_tile, _gs_add, _ridge_solve, _ut
 from ._loss import _bias0, _dispersion, _f1, _f1_threshold, _gh, _refit
 from ._refine import _refine_path, _refined_loss
 from ._rulebase import _compact, _compact_values
@@ -1046,6 +1046,7 @@ class _RuleBooster:
     def fit(self, X, y, groups=None):
         X = np.asarray(X, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64).ravel()
+        _gemm_tile.cache_clear()  # it depends on the number of threads, which can change between fits
         self.gp_ = None
         self.gp_w_ = (1.0, 0.0)
         self.coof_ = None
@@ -1054,7 +1055,7 @@ class _RuleBooster:
         self._fit_rules(X, y, folds)
         if self.cfg.gp_on and self.task == "regression" and (self.coof_ is not None):
             self._fit_kernel(X, y, folds)
-        self.diag_["cert"] = list(self.cst_) + [GEMM_TILE]
+        self.diag_["cert"] = list(self.cst_) + [_gemm_tile()]
         return self
 
     def _step(self, text):
