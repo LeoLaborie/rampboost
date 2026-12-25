@@ -70,8 +70,18 @@ def explanation(exported, row, two_values=None, predicted=None):
 
 
 def test_first_line_of_a_regression_model():
-    exported = regression(rule(1.0, ramp("a", "high", 0, 1)), intercept=55.52)
+    exported = regression(rule(20.0, ramp("a", "high", 0, 1)), intercept=55.52)
     assert rule_lines(exported)[0] == "prediction = 55.5 + the points of each rule."
+
+
+@pytest.mark.parametrize(
+    ("intercept", "weight", "start"),
+    [(101325.4, -480, "101325"), (293.1531, 0.05, "293.153"), (12345678, 900, "1.234568e+07")],
+    ids=["pascals", "kelvins", "more than 10 million"],
+)
+def test_starting_value_is_precise_enough_for_small_points(intercept, weight, start):
+    exported = regression(rule(weight, ramp("a", "high", 0, 1)), intercept=intercept)
+    assert rule_lines(exported)[0] == f"prediction = {start} + the points of each rule."
 
 
 def test_first_line_of_a_classification_model():
@@ -315,7 +325,7 @@ def test_explanation_lists_the_rules_without_effect():
 def test_explanation_of_a_row_that_meets_no_rule():
     exported = regression(rule(2.0, ramp("a", "high", 0, 2)))
     assert explanation(exported, [-1.0, 0.0, 0.0]) == [
-        "prediction 1",
+        "prediction 1.000",
         "start  +1.00",
         "No rule applies to this row: the result is the starting value.",
     ]
@@ -406,6 +416,23 @@ def test_equality_on_a_fitted_column_of_0_and_1_with_missing_values():
 def test_only_the_fitted_column_with_missing_values_shows_them(regressor):
     shown = re.findall(r"(\w+) is \w+\([^)]*missing: ", regressor.rules_text())
     assert set(shown) == {"age"}
+
+
+@pytest.mark.parametrize(
+    ("intercept", "weight"), [(101325.0, -480.0), (293.15, 0.05), (0.004, 0.00005)]
+)
+def test_explained_prediction_is_the_sum_of_the_lines(intercept, weight):
+    """Also if the starting value is far larger than the points, as with a pressure in pascals."""
+    exported = regression(rule(weight, ramp("a", "high", 0, 1)), intercept=intercept)
+    shown = set()
+    for value in (0.1, 0.35, 0.6):
+        first, start, points = explanation(exported, [value, 0.0, 0.0])[:3]
+        total = float(first.removeprefix("prediction "))
+        lines = float(start.split()[1]) + float(points.split()[1])
+        assert total == pytest.approx(lines, abs=0.02 * abs(weight))
+        assert total == pytest.approx(intercept + value * weight, abs=0.005 * abs(weight))
+        shown.add(total)
+    assert len(shown) == 3
 
 
 def test_explained_prediction_is_the_prediction(regressor, table):

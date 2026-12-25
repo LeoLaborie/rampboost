@@ -208,7 +208,7 @@ def _is_prototype(rule):
 
 def _first_line(exported, word):
     """How to add up the rules and, for two classes, how to read the score."""
-    total = f"{_unsigned(exported['intercept'])} + the {word} of each rule."
+    total = f"{_unsigned(exported['intercept'], _error(exported))} + the {word} of each rule."
     if exported["task"] == "regression":
         return f"prediction = {total}"
     threshold = exported["score_threshold"]
@@ -289,13 +289,13 @@ def row_to_text(exported, x, two_values, had_missing, predicted):
             idle.append(f"R{number}")
     active.sort(key=lambda item: -abs(item[0]))
 
-    start = exported["intercept"]
-    total = start + math.fsum(points for points, *_ in active)
+    total = exported["intercept"] + math.fsum(points for points, *_ in active)
+    start = _points(exported["intercept"], _error(exported))
     label_width = max(len("start"), len(f"R{len(exported['rules'])}"))
-    points_width = max(len(_points(points)) for points in [start, *(item[0] for item in active)])
+    points_width = max(map(len, [start, *(_points(points) for points, *_ in active)]))
     lines = [
         _outcome_line(exported, total, predicted),
-        f"{'start':<{label_width}}  {_points(start):>{points_width}}",
+        f"{'start':<{label_width}}  {start:>{points_width}}",
     ]
     for points, label, membership, rule in active:
         readings = "; ".join(
@@ -315,9 +315,9 @@ def row_to_text(exported, x, two_values, had_missing, predicted):
 
 def _outcome_line(exported, total, predicted):
     if exported["task"] == "regression":
-        return f"prediction {_number(total, digits=4)}"
+        return f"prediction {_unsigned(total, _error(exported), digits=4)}"
     return (
-        f"score {_points(total)}, probability of class {exported['classes'][1]!r} "
+        f"score {_points(total, _error(exported))}, probability of class {exported['classes'][1]!r} "
         f"{_sigmoid(total):.2f}, predicted class {predicted!r}"
     )
 
@@ -373,13 +373,25 @@ def _number(x, ramp_width=None, digits=3):
     return text
 
 
-def _points(x):
-    """Signed, 3 significant digits, no exponent for usual sizes: +0.436, -12.9, +1240."""
-    if x == 0 or not 1e-3 <= abs(x) < 1e7:
-        return f"{x:+.3g}"
-    return f"{x:+.{max(0, 2 - math.floor(math.log10(abs(x))))}f}"
+def _points(x, error=math.inf, digits=3):
+    """Signed, 3 significant digits, no exponent for usual sizes: +0.436, -12.9, +1240. More digits
+    if it takes more to be within ``error`` of x."""
+    for count in range(digits, 17):
+        if x == 0 or not 1e-3 <= abs(x) < 1e7:
+            text = f"{x:+.{count}g}"
+        else:
+            text = f"{x:+.{max(0, count - 1 - math.floor(math.log10(abs(x))))}f}"
+        if abs(float(text) - x) <= error:
+            break
+    return text
 
 
-def _unsigned(x):
+def _unsigned(x, error=math.inf, digits=3):
     """Like _points, without the plus sign."""
-    return _points(x).removeprefix("+")
+    return _points(x, error, digits).removeprefix("+")
+
+
+def _error(exported):
+    """Largest rounding error of the starting value and of the total. Next to 101325, the points of
+    a rule can be small, and must still be seen."""
+    return 0.005 * max((abs(rule["weight"]) for rule in exported["rules"]), default=math.inf)

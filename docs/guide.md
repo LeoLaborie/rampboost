@@ -179,7 +179,7 @@ print(model[-1].rules_text())
 ```
 
 ```
-prediction = 50.0 + the points of each rule.
+prediction = 49.95 + the points of each rule.
 R1  +3.99  IF site_north = 1 AND temperature is high(23.9..30.3)
 R2  +3.34  IF site_north = 1 AND temperature is high(20.06..25.9)
 R3  +2.69  IF site_north = 1 AND temperature is high(16.8..30.4)
@@ -196,10 +196,10 @@ print(model[-1].explain_text(row))
 
 ```
 prediction 59.38
-start  +50.0
-R1     +3.54  = 0.888 x +3.99   site_north = 1; temperature = 29.58, high(23.9..30.3)
-R2     +3.34  = 1.000 x +3.34   site_north = 1; temperature = 29.58, high(20.06..25.9)
-R3     +2.54  = 0.943 x +2.69   site_north = 1; temperature = 29.58, high(16.8..30.4)
+start  +49.95
+R1      +3.54  = 0.888 x +3.99   site_north = 1; temperature = 29.58, high(23.9..30.3)
+R2      +3.34  = 1.000 x +3.34   site_north = 1; temperature = 29.58, high(20.06..25.9)
+R3      +2.54  = 0.943 x +2.69   site_north = 1; temperature = 29.58, high(16.8..30.4)
 ```
 
 The exported rules use these columns too: a program that reads them must build `site_north` itself.
