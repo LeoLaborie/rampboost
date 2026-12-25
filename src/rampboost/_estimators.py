@@ -17,7 +17,6 @@ from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.validation import (
     check_consistent_length,
     check_is_fitted,
-    column_or_1d,
     validate_data,
 )
 
@@ -605,17 +604,34 @@ def _check_threshold(threshold):
 
 def _check_groups(groups, X):
     """Group of each row, as integers from 0."""
-    groups = column_or_1d(groups)
+    if np.ndim(groups) != 1:
+        raise ValueError(
+            f"groups must be one-dimensional, with one value per row, got shape {np.shape(groups)}."
+        )
     check_consistent_length(X, groups)
-    if np.any(groups != groups) or None in groups.tolist():  # NaN differs from itself
+    # Before the conversion to an array, which can turn NaN into the text "nan"
+    if any(_is_missing(group) for group in groups):
         raise ValueError("groups contains NaN. Give every row a group.")
-    values, codes = np.unique(groups, return_inverse=True)
+    try:
+        values, codes = np.unique(np.asarray(groups), return_inverse=True)
+    except TypeError as error:
+        raise ValueError(
+            "groups mixes values that cannot be sorted together, such as numbers and text."
+        ) from error
     if len(values) < 2:
         raise ValueError(
             "groups has a single value. At least 2 different groups are needed: one part of the "
             "groups trains the model, the other checks it."
         )
     return codes
+
+
+def _is_missing(value):
+    """True for None, NaN, NaT and pandas.NA."""
+    try:
+        return value is None or bool(value != value)  # NaN and NaT differ from themselves
+    except TypeError:  # pandas.NA refuses to be True or False
+        return True
 
 
 def _two_classes(y):
