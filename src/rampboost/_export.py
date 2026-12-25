@@ -243,11 +243,22 @@ def _condition_text(condition, two_values, had_missing):
         return f"{name} is shape({_shape_points(condition['x'], condition['membership'])})"
     start, end = condition["start"], condition["end"]
     missing = f"missing: {condition['if_missing']:.2f}" if had_missing.get(name) else ""
-    if two_values.get(name) == (start, end):
-        text = f"{name} = {_number(end if kind == 'high' else start)}"
+    met_by = _only_value(condition, two_values)
+    if met_by is not None:
+        text = f"{name} = {_number(met_by)}"
         return f"{text} ({missing})" if missing else text
     ramp = f"{_number(start, end - start)}..{_number(end, end - start)}"
     return f"{name} is {kind}({ramp}, {missing})" if missing else f"{name} is {kind}({ramp})"
+
+
+def _only_value(condition, two_values):
+    """In a column of two values, the one that meets the condition if the other does not at all.
+
+    The bounds do not matter: for the values 0 and 1, low(0..1) and low(0..0.5) both mean 0.
+    """
+    values = two_values.get(condition["feature"], ())
+    memberships = [_membership(condition, value) for value in values]
+    return values[memberships.index(1.0)] if sorted(memberships) == [0.0, 1.0] else None
 
 
 def _shape_points(x, membership):
@@ -311,7 +322,7 @@ def _reading(condition, value, two_values):
             return f"{name} is missing"
         return f"{name} is missing, counted as {condition['if_missing']:.3g}"
     text = f"{name} = {_number(value, digits=4)}"
-    if two_values.get(name) == (condition["start"], condition["end"]):
+    if _only_value(condition, two_values) is not None:
         return text
     ramp = _condition_text(condition, two_values, {}).removeprefix(f"{name} is ")
     return f"{text}, {ramp}"
