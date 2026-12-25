@@ -29,14 +29,23 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-      - name: The tag, pyproject.toml, CHANGELOG.md and CITATION.cff must agree
+      - name: The tag, pyproject.toml, CHANGELOG.md and CITATION.cff must agree, and give today's date
         if: github.ref_type == 'tag'
         run: |
+          set -x # shows the check that failed
           version="$(uv version --short)"
           test "v$version" = "$GITHUB_REF_NAME"
           base="${version%rc*}" # 0.1.0rc1 is described by the 0.1.0 section
           grep -qF "## [$base]" CHANGELOG.md
           grep -qxF "version: $base" CITATION.cff
+          case "$version" in
+            *rc*) ;;
+            *)
+              today="$(date -u +%F)"
+              grep -qxF "## [$base] - $today" CHANGELOG.md
+              grep -qxF "date-released: $today" CITATION.cff
+              ;;
+          esac
       # Nothing else may run here before the upload: it could change the files. ci.yml has checked
       # the same build with twine.
       - run: uv build --build-constraints .github/build-constraints.txt
