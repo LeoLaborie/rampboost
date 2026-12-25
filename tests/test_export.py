@@ -13,7 +13,9 @@ import pandas as pd
 import pytest
 from json_reader import read_scores
 
+import rampboost
 from rampboost import RampBoostClassifier, RampBoostRegressor
+from rampboost._export import _feature_list
 
 SCRIPT = Path(__file__).parents[1] / "examples" / "score_from_json.py"
 
@@ -32,7 +34,8 @@ def make_rows(n_rows, seed, missing_share=0.0):
 def full_regression_of_a_positive_target():
     X, noise, _ = make_rows(100, seed=1)
     y = np.exp(2 * X[:, 0] + X[:, 1] * X[:, 2] + 0.1 * noise)
-    return RampBoostRegressor(), X, y
+    # No rule uses a constant column, but it shifts the positions of the others.
+    return RampBoostRegressor(), np.column_stack([np.full(len(X), 7.0), X]), y
 
 
 def full_regression_with_huge_and_missing_values():
@@ -179,10 +182,17 @@ def test_compact_model_exports_nothing_but_names_about_the_columns():
     assert exported["features"] == [{"name": "x0"}, {"name": "x1"}, {"name": "x2"}, {"name": "x3"}]
 
 
+def test_prototype_rules_alone_need_the_mean_of_each_column():
+    """The six models never have prototype rules without slopes on the values."""
+    stats = {"mean": 2.0, "min": 1.0, "max": 3.0}
+    assert _feature_list(["a"], [stats], {"offset"}, ()) == [{"name": "a", **stats}]
+
+
 def test_regression_header():
     _, exported, _ = fitted(compact_regression_with_missing_values)
     assert exported["format"] == "rampboost-rules"
     assert exported["format_version"] == 1
+    assert exported["rampboost_version"] == rampboost.__version__
     assert exported["task"] == "regression"
     assert not {"classes", "score_threshold"} & set(exported)
 
@@ -309,6 +319,14 @@ def test_script_reads_the_true_and_false_cells_of_pandas(tmp_path):
 def test_script_accepts_a_value_whose_square_is_too_large(tmp_path):
     near = {"kind": "near", "center": 0.0, "width": 1.0}
     assert score_file(tmp_path, one_rule(near), ["a"], [["1e300"], ["-1e200"]]) == ["1.0", "1.0"]
+
+
+def test_script_keeps_the_exponent_between_its_bounds(tmp_path):
+    rule = {"weight": 10.0, "conditions": [{"feature": "a", **HIGH}]}
+    part = {"factor": 1.0, "low": -2.0, "high": 3.0, "intercept": -5.0, "rules": [rule]}
+    model = one_rule(HIGH, intercept=0.0, rules=[], exp_part=part)
+    lines = score_file(tmp_path, model, ["a"], [["0"], ["0.5"], ["1"]])
+    assert [float(line) for line in lines] == pytest.approx([math.exp(-2), 1.0, math.exp(3)])
 
 
 def test_script_gives_the_first_class_when_the_score_equals_the_threshold(tmp_path):

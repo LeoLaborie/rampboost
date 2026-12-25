@@ -98,6 +98,25 @@ def test_nullable_pandas_column_equals_a_float_column():
     )
 
 
+def test_column_of_true_and_false_equals_a_column_of_1_and_0():
+    table = pd.DataFrame({"a": X[:, 0], "b": X[:, 1] > 0})
+    y = X[:, 0] + 3 * table["b"]
+    numbers = table.astype(float)
+    np.testing.assert_array_equal(
+        small_regressor().fit(table, y).predict(table),
+        small_regressor().fit(numbers, y).predict(numbers),
+    )
+
+
+@pytest.mark.parametrize("seeds", [[0, 1, 2], [None] * 3], ids=["three seeds", "None"])
+def test_random_state_changes_the_cross_validation(seeds):
+    """On so few rows, the splits decide how many rules are kept."""
+    np.random.seed(0)  # the source of the seeds when random_state is None
+    y = Y + 0.5 * np.random.default_rng(1).normal(size=80)
+    models = [RampBoostRegressor(compact=True, random_state=seed).fit(X, y) for seed in seeds]
+    assert len({model.n_rules_ for model in models}) > 1
+
+
 @pytest.mark.parametrize("compact", [False, True])
 @pytest.mark.parametrize("value", [0.0, 3.0, 0.1, 1 / 3, -7.3, 1e9 + 0.1])
 def test_constant_target_gives_that_constant(value, compact):
@@ -136,6 +155,59 @@ def test_progress_lines_in_the_singular(capsys):
     lines = progress_lines(capsys, max_rules=1)
     assert any("] chosen: 1 rule, at most " in line for line in lines)
     assert lines[-1].endswith("] done: 1 rule")
+
+
+def test_a_step_that_failed_gives_a_warning(monkeypatch):
+    core_fit = _estimators.BeamFuzzyRuleBoosting.fit
+
+    def fit_with_a_failed_step(core, *data):
+        core_fit(core, *data)
+        core.cfg.monitor.failed("prototype rules", ValueError("no solution"))
+
+    monkeypatch.setattr(_estimators.BeamFuzzyRuleBoosting, "fit", fit_with_a_failed_step)
+    message = r"A fitting step failed and was skipped \(prototype rules: no solution\)\. The model "
+    with pytest.warns(RuntimeWarning, match=message):
+        model = small_regressor().fit(X, Y)
+    assert np.isfinite(model.predict(X)).all()
+
+
+# ---- a second fit of the same object ---------------------------------------------------------
+
+
+def other_table():
+    """Fewer columns, another name, no column of two values, and missing values in another column."""
+    table = pd.DataFrame({"height": 100 + 20 * X[:, 0], "weight": 60 + 9 * X[:, 1]})
+    table.loc[::9, "height"] = np.nan
+    return table
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_second_fit_keeps_nothing_of_the_first(compact):
+    """It gives the same model and the same texts as a new object."""
+    height = np.where(X[:, 1] > 0, 300.0, 0.0)  # two values around the second table
+    first = pd.DataFrame({"a": X[:, 0], "height": height, "weight": X[:, 2]})
+    first.loc[::7, "a"] = np.nan
+    second, y = other_table(), np.sin(2 * X[:, 0]) + X[:, 1]
+    model = RampBoostRegressor(compact=not compact, max_rules=20).fit(first, height)
+    model.set_params(compact=compact, random_state=1).fit(second, y)
+    new = RampBoostRegressor(compact=compact, max_rules=20, random_state=1).fit(second, y)
+
+    exported = new.export_rules()
+    assert compact or "mean" in exported["features"][0]
+    assert model.export_rules() == exported
+    assert model.rules_text() == new.rules_text()
+    np.testing.assert_array_equal(model.predict(second), new.predict(second))
+    assert vars(model).keys() == vars(new).keys()
+    if compact:
+        assert model.explain_text(second[:1]) == new.explain_text(second[:1])
+
+
+def test_second_fit_of_a_classifier_forgets_the_labels_and_the_threshold():
+    model = RampBoostClassifier(compact=True, max_rules=5, threshold=0.9).fit(X, Y > 0)
+    model.set_params(threshold=0.5).fit(X, np.where(Y > 0, "ill", "healthy"))
+    assert model.threshold_ == 0.5
+    assert model.classes_.tolist() == ["healthy", "ill"]
+    assert set(model.predict(X)) == {"healthy", "ill"}
 
 
 # ---- a second fit that fails -----------------------------------------------------------------
@@ -467,6 +539,18 @@ def test_accelerate_switch(monkeypatch, n_threads, expected):
     small_regressor(n_threads=n_threads).fit(X[:20], Y[:20])
     assert seen == [expected]
     assert accelerate.get() == 0
+
+
+@pytest.mark.parametrize("method", ["predict", "predict_proba", "decision_function"])
+def test_every_prediction_of_a_classifier_limits_the_threads(monkeypatch, fitted, method):
+    accelerate, seen = FakeAccelerate(), []
+    monkeypatch.setattr(_threads, "_accelerate_switch", lambda: (accelerate.set, accelerate.get))
+    score = fitted._model.decision_function
+    monkeypatch.setattr(
+        fitted._model, "decision_function", lambda X: seen.append(accelerate.get()) or score(X)
+    )
+    getattr(fitted, method)(NAMED)
+    assert seen == [1]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Accelerate only exists on macOS")

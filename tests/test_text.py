@@ -232,6 +232,14 @@ def test_linear_formulas_are_mentioned():
     )
 
 
+def test_linear_formulas_of_the_exponential_part_are_mentioned():
+    rules = [rule(0.5, ramp("a", "high", 0, 2), slopes=SLOPES)]
+    part = {"factor": 1.5, "low": -1.0, "high": 1.0, "intercept": 0.0, "rules": rules}
+    assert rule_lines(regression(exp_part=part), compact=False)[3].endswith(
+        "the value of each rule below). Each rule also ends with a linear formula, not shown."
+    )
+
+
 @pytest.mark.parametrize(
     ("prototypes", "text"),
     [(1, "R2: prototype rule, not shown."), (3, "R2 to R4: prototype rules, not shown.")],
@@ -286,6 +294,12 @@ def test_explanation_lists_the_largest_change_first():
         "R3      +1.00  = 1.000 x +1.00   a = 3, high(2..3)",
         "R1     -0.750  = 0.250 x -3.00   a = 3, low(0..4)",
     ]
+
+
+def test_explanation_multiplies_the_conditions_of_a_rule():
+    exported = regression(rule(4.0, ramp("a", "high", 0, 2), ramp("b", "low", 0, 2)))
+    line = explanation(exported, [1.0, 1.5, 0.0])[2]
+    assert line == "R1     +0.500  = 0.125 x +4.00   a = 1, high(0..2); b = 1.5, low(0..2)"
 
 
 def test_explanation_of_a_regression_model_starts_with_the_prediction():
@@ -380,6 +394,13 @@ def test_conditions_on_a_fitted_column_of_0_and_1_are_equalities(regressor):
     on_site = {text for text in conditions if text.startswith("site")}
     assert on_site
     assert on_site <= {"site = 0", "site = 1"}
+
+
+def test_equality_on_a_fitted_column_of_0_and_1_with_missing_values():
+    column = np.tile([0.0, 1.0, 1.0, 0.0, np.nan], 20)
+    model = RampBoostRegressor(compact=True, max_rules=1).fit(column[:, None], column == 1)
+    condition = model.rules_text().splitlines()[1].split(" IF ")[1]
+    assert re.fullmatch(r"x0 = [01] \(missing: 0\.\d\d\)", condition)
 
 
 def test_only_the_fitted_column_with_missing_values_shows_them(regressor):

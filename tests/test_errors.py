@@ -138,6 +138,10 @@ def test_four_rows():
     )
 
 
+def test_five_rows_are_enough():
+    assert np.isfinite(RampBoostRegressor(compact=True).fit(X[:5], Y[:5]).predict(X)).all()
+
+
 # ---- parameters ------------------------------------------------------------------------------
 
 
@@ -372,6 +376,17 @@ def test_warning_for_an_unusual_scale(y, problem):
         f"y has {problem}. The model may be poor. Rescale y, for example with "
         "sklearn.compose.TransformedTargetRegressor and StandardScaler."
     ]
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("y", [ALTERNATING * 1e-3, ALTERNATING * 1e7, ALTERNATING + 1e4])
+def test_no_warning_for_a_scale_that_the_model_can_handle(y):
+    RampBoostRegressor(compact=True, max_rules=1).fit(X, y)
+
+
+@pytest.mark.filterwarnings("error")
+def test_no_warning_for_a_class_of_five_rows():
+    RampBoostClassifier(compact=True, max_rules=1).fit(X, np.arange(100) < 5)
 
 
 def test_warning_for_a_model_saved_by_another_version(regressor, monkeypatch):
