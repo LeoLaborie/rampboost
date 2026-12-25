@@ -237,7 +237,8 @@ class _BaseRampBoost(BaseEstimator):
             if len(seen) == 0:
                 seen = np.zeros(1)
             low, high = float(seen.min()), float(seen.max())
-            self._stats.append({"mean": float(seen.mean()), "min": low, "max": high})
+            mean = float((seen / len(seen)).sum())  # the plain sum of huge values would overflow
+            self._stats.append({"mean": mean, "min": low, "max": high})
             if low < high and np.all((seen == low) | (seen == high)):
                 self._two_values[name] = (low, high)
 
