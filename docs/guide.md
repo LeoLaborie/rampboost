@@ -304,7 +304,7 @@ If the absence itself is informative, a rule can say `IF x is missing`. This nee
 
 ## Change the threshold
 
-`threshold` is the probability above which `predict` returns the second class. Lower it when missing that class costs more than a false alarm:
+`threshold` is the probability above which `predict` returns the second class, `classes_[1]`. Lower it when missing that class costs more than a false alarm:
 
 ```python
 from sklearn.metrics import confusion_matrix
@@ -355,7 +355,7 @@ True
 
 - Another version gives a warning, and its predictions may be wrong.
 - Never load a joblib or pickle file from someone you do not trust: loading it can run any code.
-- A full model contains values from the training data. Do not share it if they are private.
+- A full model can contain values and rows from the training data. Do not share it if they are private.
 
 ## Rules as JSON
 
@@ -480,7 +480,7 @@ RampBoostRegressor(compact=True, max_rules=6, verbose=1).fit(X_diabetes, y_diabe
 ```
 
 - The cross-validation at the start is usually the longest step. A lower `max_rules` shortens it.
-- More threads help little: on 569 to 3,000 rows, three threads cut the time by a third at best. To use all cores, run several fits at once, with `cross_val_score(..., n_jobs=-1)`.
+- More threads help little: on 569 to 3,000 rows, three threads cut the time by about a third at best. To use all cores, run several fits at once, with `cross_val_score(..., n_jobs=-1)`.
 - Ctrl-C stops `fit` and loses the model, including the one from an earlier `fit` of the same object.
 
 ## What the rules do not say
