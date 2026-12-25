@@ -80,7 +80,7 @@ The datasets, folds, scores and counting rules below were fixed on 2026-12-25, b
 
 ## Run it again
 
-You need Linux on x86-64, [uv](https://docs.astral.sh/uv/), and about 24 GB of memory for Kumo Tabular. The whole benchmark takes 70 to 100 hours of CPU time, estimated on twenty datasets before the run.
+You need Linux on x86-64, [uv](https://docs.astral.sh/uv/), and about 24 GB of memory for Kumo Tabular. The whole benchmark takes 60 to 100 hours of CPU time, estimated on twenty datasets before the run.
 
 ```bash
 git clone https://github.com/LeoLaborie/rampboost
