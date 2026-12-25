@@ -40,7 +40,7 @@ Changelog = "https://github.com/LeoLaborie/rampboost/blob/main/CHANGELOG.md"
 Issues = "https://github.com/LeoLaborie/rampboost/issues"
 
 [dependency-groups]
-test = ["pytest>=8.2", "pytest-xdist>=3.6", "pandas>=2.2.2"]
+test = ["pytest>=8.2", "pytest-xdist>=3.6", "pandas>=2.2.2", "polars>=1.9"]
 # Pinned: a new ruff release must not turn CI red. Update it by hand.
 lint = ["ruff==0.17.8"]
 # Draws docs/figures/ramp.svg

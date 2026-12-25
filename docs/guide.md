@@ -205,8 +205,9 @@ R3      +2.54  = 0.943 x +2.69   site_north = 1; temperature = 29.58, high(16.8.
 The exported rules use these columns too: a program that reads them must build `site_north` itself.
 
 - Conditions on categories often end in `= 0`. `site_north = 0` means any site but north, which can be most rows.
-- For a data frame, `fit` names the columns to convert. For a numpy array of text, the error is `could not convert string to float`.
-- If a text column holds numbers, use `pandas.to_numeric` instead.
+- For a pandas or polars data frame, `fit` names the columns to convert. For a numpy array of text, the error is `could not convert string to float`.
+- If a text column holds numbers, use `pandas.to_numeric` instead (`DataFrame.cast` with polars).
+- Turn dates into numbers, such as days since a start date.
 - Encode number codes too (1 = north, 2 = south). A ramp from 1 to 2 would treat them as sizes.
 
 ## More than two classes

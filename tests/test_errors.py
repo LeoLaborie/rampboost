@@ -3,8 +3,11 @@
 The full texts are compared: a message gives the fact, then what to do about it.
 """
 
+import datetime
+
 import numpy as np
 import pandas as pd
+import polars as pl
 import pytest
 from scipy import sparse
 
@@ -81,6 +84,49 @@ def test_column_that_is_not_numeric(column):
         "These columns are not numeric: site. If they hold numbers, convert them with "
         "pandas.to_numeric. Otherwise encode them, for example with "
         f"sklearn.preprocessing.OneHotEncoder. Recipe: {GUIDE}#text-and-category-columns"
+    )
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        pl.Series(["10", "2"] * 50),
+        pl.Series(["10", "2"] * 50, dtype=pl.Categorical),
+        pl.Series(["2020-01-01", None] * 50).str.to_date(),
+        pl.Series([datetime.timedelta(1), None] * 50),
+    ],
+    ids=["text", "category", "date", "duration"],
+)
+def test_polars_column_that_is_not_numeric(column):
+    table = pl.DataFrame(TABLE.to_dict("list")).with_columns(site=column)
+    assert message(RampBoostRegressor().fit, table, Y) == (
+        "These columns are not numeric: site. If they hold numbers, convert them with "
+        "polars.DataFrame.cast. Otherwise encode them, for example with "
+        f"sklearn.preprocessing.OneHotEncoder. Recipe: {GUIDE}#text-and-category-columns"
+    )
+
+
+def test_numbers_of_a_polars_data_frame():
+    """The missing value of an integer or boolean column is read as NaN."""
+    table = pl.DataFrame(
+        {"whole": [1, 2, None, 4] * 25, "yes": [True, None] * 50, "empty": [None] * 100}
+    )
+    same = pd.DataFrame(
+        {"whole": [1, 2, np.nan, 4] * 25, "yes": [1, np.nan] * 50, "empty": [np.nan] * 100}
+    )
+    models = [RampBoostRegressor(compact=True, max_rules=2).fit(X, Y) for X in (table, same)]
+    np.testing.assert_array_equal(models[0].predict(table), models[1].predict(same))
+    assert models[0].feature_names_in_.tolist() == ["whole", "yes", "empty"]
+
+
+@pytest.mark.parametrize("unit", ["M8[D]", "m8[D]"], ids=["dates", "durations"])
+def test_array_of_dates(unit):
+    """numpy would turn a missing date into -9.2e18."""
+    dates = np.arange(100).astype(unit)[:, None]
+    dates[3] = "NaT"
+    assert message(RampBoostRegressor().fit, dates, Y) == (
+        "X holds dates or durations. Turn them into numbers first, for example the number of days "
+        "since a start date."
     )
 
 

@@ -591,21 +591,39 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
 
 
 def _check_columns(X):
-    """Refuse text, category and date columns of a pandas data frame, by name."""
-    if not (hasattr(X, "iloc") and hasattr(X, "columns")):
-        return
-    bad = [
-        str(name)
-        for name, dtype in zip(X.columns, X.dtypes, strict=True)
-        if getattr(dtype, "kind", "O") not in "biuf"  # booleans, integers and floats
-    ]
+    """Refuse text, category and date columns of a data frame, by name, and arrays of dates.
+
+    numpy would turn text such as "10" and the codes of a category into numbers without a message,
+    and a missing date into -9.2e18.
+    """
+    if getattr(getattr(X, "dtype", None), "kind", None) in ("m", "M"):  # numpy durations, dates
+        raise ValueError(
+            "X holds dates or durations. Turn them into numbers first, for example the number of "
+            "days since a start date."
+        )
+    bad, convert = _not_numeric(X)
     if bad:
         shown = ", ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
         raise ValueError(
             f"These columns are not numeric: {shown}. If they hold numbers, convert them with "
-            "pandas.to_numeric. Otherwise encode them, for example with "
+            f"{convert}. Otherwise encode them, for example with "
             f"sklearn.preprocessing.OneHotEncoder. Recipe: {_GUIDE}#text-and-category-columns"
         )
+
+
+def _not_numeric(X):
+    """The columns of a data frame that are not booleans, integers or floats, and the function that
+    converts them. pandas and polars are optional, so they are not imported."""
+    if hasattr(X, "iloc") and hasattr(X, "columns"):
+        kinds = zip(X.columns, X.dtypes, strict=True)
+        bad = [str(name) for name, dtype in kinds if getattr(dtype, "kind", "O") not in "biuf"]
+        return bad, "pandas.to_numeric"
+    if type(X).__module__.startswith("polars.") and type(X).__name__ == "DataFrame":
+        accepted = ("Boolean", "Null")  # Null: a column without any value
+        kinds = X.schema.items()
+        bad = [name for name, kind in kinds if not (kind.is_numeric() or str(kind) in accepted)]
+        return bad, "polars.DataFrame.cast"
+    return [], None
 
 
 def _check_n_threads(n_threads):
