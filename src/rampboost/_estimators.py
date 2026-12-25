@@ -213,7 +213,7 @@ class _BaseRampBoost(BaseEstimator):
         with _computing(self.n_threads):
             check_float32_products()
             core.fit(X, y, groups)
-        for failure in monitor.failures:
+        for failure in dict.fromkeys(monitor.failures):  # the same one can come back in each fold
             warnings.warn(
                 f"A fitting step failed and was skipped ({failure}). The model works but may be "
                 "less accurate. Please report this.",

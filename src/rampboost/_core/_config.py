@@ -1,5 +1,5 @@
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -114,6 +114,8 @@ LOG_CLIP = 0.1
 STACK_RULES = 200
 SE_MULT = 1.0
 GP_ON = True
+# The step is skipped with a warning. Any other error is a bug, and stops the fit.
+NUMERICAL_ERRORS = (ValueError, ArithmeticError, RuntimeError)
 
 
 def _counted(number, noun):
@@ -155,7 +157,7 @@ class _Settings:
     weak_f1: object = WEAK_F1
     ext_depth_max: object = EXT_DEPTH_MAX
     merge_rules: object = True
-    monitor: object = None
+    monitor: object = field(default_factory=_Monitor)
 
 
 GP_PROTO = 100

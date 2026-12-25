@@ -3,7 +3,7 @@ import math
 import numpy as np
 from scipy.optimize import minimize
 
-from ._config import MISSING, REFINE_FUN_FACTOR, REFINE_WMAX, REFINE_WMIN
+from ._config import MISSING, NUMERICAL_ERRORS, REFINE_FUN_FACTOR, REFINE_WMAX, REFINE_WMIN
 from ._labels import _cond_data, _cond_design, _cond_mu
 from ._loss import _bias0, _logloss_sum, _loss, _refit, _sigmoid
 
@@ -112,8 +112,8 @@ def _refine_path(cfg, Xtr, y, lay, pen, checks, upto=None):
                 "gtol": 1e-10,
             },
         )
-    except Exception:
-        pass
+    except NUMERICAL_ERRORS as error:
+        cfg.monitor.failed("ends of the ramps", error)
     out = []
     for c in checks:
         if c <= 0 or not iterates:

@@ -5,7 +5,7 @@ from scipy.linalg import solve_triangular
 from scipy.linalg.lapack import dpotri
 from scipy.optimize import minimize
 
-from ._config import GP_DROP, GP_FEAT, GP_NMAX, GP_PRIOR_SD, GP_RES
+from ._config import GP_DROP, GP_FEAT, GP_NMAX, GP_PRIOR_SD, GP_RES, NUMERICAL_ERRORS
 from ._linalg import _chol_inv
 
 
@@ -145,7 +145,7 @@ def _gp_select(Zw, m_max, tol):
     return (idx, Cc, Lf)
 
 
-def _gp_fit(X, y, st, m_max, theta0, iters, seed, prior):
+def _gp_fit(X, y, st, m_max, theta0, iters, seed, prior, monitor):
     """Kernel member on (X, y): hyper-parameters at the posterior mode, prototypes,
     conclusions by the subset-of-regressors mean. None if it cannot be built."""
     Z = _gp_inputs(X, st)
@@ -183,8 +183,8 @@ def _gp_fit(X, y, st, m_max, theta0, iters, seed, prior):
             )
             if np.all(np.isfinite(res.x)):
                 theta = np.array(res.x, dtype=np.float64)
-        except Exception:
-            pass
+        except NUMERICAL_ERRORS as error:
+            monitor.failed("widths of the prototype rules", error)
     w = np.exp(theta[1 : 1 + d])
     span = Z.max(axis=0) - Z.min(axis=0)
     act = w * span * span >= GP_DROP

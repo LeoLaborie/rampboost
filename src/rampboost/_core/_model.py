@@ -61,6 +61,7 @@ from ._config import (
     MAX_COND,
     MISSING,
     NOVELTY_MIN,
+    NUMERICAL_ERRORS,
     PEN0,
     PRESS_STEP,
     RAW,
@@ -1058,10 +1059,6 @@ class _RuleBooster:
         self.diag_["cert"] = list(self.cst_) + [_gemm_tile()]
         return self
 
-    def _step(self, text):
-        if self.cfg.monitor is not None:
-            self.cfg.monitor.step(text)
-
     def _fit_kernel(self, X, y, folds):
         """Learns the kernel member and stacks it with the rule model (docstring)."""
         m_max = int(min(GP_PROTO, self.cfg.stack_rules - int(self.n_rules_)))
@@ -1080,7 +1077,17 @@ class _RuleBooster:
             parts = []
             part = 0.0
             for tr, va in folds:
-                mf = _gp_fit(X[tr], y[tr], st, m_max, cand["theta"], iters, self.seed, prior)
+                mf = _gp_fit(
+                    X[tr],
+                    y[tr],
+                    st,
+                    m_max,
+                    cand["theta"],
+                    iters,
+                    self.seed,
+                    prior,
+                    self.cfg.monitor,
+                )
                 if mf is None:
                     break
                 parts.append(_gp_values(mf, X[va]))
@@ -1100,7 +1107,7 @@ class _RuleBooster:
         if len(y) > GP_NMAX:
             rank = []
             for p in GP_PRIOR:
-                cands[p] = _gp_fit(X, y, st, m_max, None, GP_ITER, self.seed, p)
+                cands[p] = _gp_fit(X, y, st, m_max, None, GP_ITER, self.seed, p, self.cfg.monitor)
                 r = None if cands[p] is None else held(cands[p], p, 0, math.inf)
                 if r is not None:
                     rank.append((r[0], GP_PRIOR.index(p), p, r[1]))
@@ -1110,7 +1117,9 @@ class _RuleBooster:
                 order = []
         for prior in order:
             if prior not in cands:
-                cands[prior] = _gp_fit(X, y, st, m_max, None, GP_ITER, self.seed, prior)
+                cands[prior] = _gp_fit(
+                    X, y, st, m_max, None, GP_ITER, self.seed, prior, self.cfg.monitor
+                )
             cand = cands[prior]
             if cand is None:
                 continue
@@ -1136,7 +1145,8 @@ class _RuleBooster:
             return
         try:
             wv, _ = nnls(np.column_stack([C, G]), yv)
-        except Exception:
+        except NUMERICAL_ERRORS as error:
+            self.cfg.monitor.failed("weight of the prototype rules", error)
             return
         wc, wg = (float(wv[0]), float(wv[1]))
         if not (np.isfinite(wc) and np.isfinite(wg) and (wg > 0.0)):
@@ -1289,7 +1299,7 @@ class _RuleBooster:
         configs = [(v, dpt) for v in vocabs for dpt in self.cfg.depths]
         if cfg is not None and tuple(cfg) in configs:
             configs = [tuple(cfg)]
-        self._step(
+        self.cfg.monitor.step(
             f"cross-validating rule paths: {n} rows, {_counted(len(specs), 'label')}, "
             f"{_counted(len(configs), 'setting')}, {len(folds)} folds"
         )
@@ -1299,7 +1309,7 @@ class _RuleBooster:
         P, ai, alpha_ratio, ci, cols, depth, k_star, spec_of, var_of, vocab = self._choose(
             Pv, configs, folds, h0, loss, loss_f, members, more, paths, sel, specs, var_v, y
         )
-        self._step(
+        self.cfg.monitor.step(
             f"chosen: {_counted(k_star, 'rule')}, at most {_counted(depth, 'condition')} each"
         )
         alpha_ratio, depth_s, extended, k_final, k_star = self._extend(
@@ -1321,18 +1331,18 @@ class _RuleBooster:
             var_of,
             y,
         )
-        self._step("trying rule swaps")
+        self.cfg.monitor.step("trying rule swaps")
         fold_rules, use_swaps = self._try_swaps(
             P, X, alpha_ratio, ci, cols, depth_s, folds, h0, k_star, paths, specs, var_of, y
         )
-        self._step("moving label bounds")
+        self.cfg.monitor.step("moving label bounds")
         checks, fold_ab, refine_iter = self._choose_refinement(
             X, alpha_ratio, fold_rules, folds, h0, spec_of, y
         )
         self._decision_threshold(
             P, X, alpha_ratio, checks, fold_ab, fold_rules, folds, h0, refine_iter, y
         )
-        self._step("trying linear conclusions")
+        self.cfg.monitor.step("trying linear conclusions")
         (
             alpha_mult,
             appr,
@@ -1370,7 +1380,7 @@ class _RuleBooster:
             tsk_designs,
             y,
         )
-        self._step("fitting the final rules on all rows")
+        self.cfg.monitor.step("fitting the final rules on all rows")
         Q, alpha_c, alpha_f, refined, scale, scale_c = self._final_rules(
             P,
             X,
