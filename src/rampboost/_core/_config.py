@@ -208,6 +208,12 @@ GP_TRIM = 1.2
 # Largest weight they get in the sum.
 GP_WMAX = 0.5
 
+# ---- Weights of the parts of a regression model
+
+# They are wrong if the squared error on the training rows is this share above that of the mean of y.
+# On pure noise, it can be 3 % above with good weights.
+MEAN_TOL = 0.1
+
 # ---- Merging rules on the same columns
 
 # The merged model is kept if its output F changes by at most this much, times 1 + max|F|.

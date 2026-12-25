@@ -196,6 +196,39 @@ def test_each_part_is_multiplied_by_its_own_weight(monkeypatch):
     np.testing.assert_allclose(core.predict(X), expected, rtol=0, atol=1e-12)
 
 
+@pytest.mark.parametrize("seed", [149, 91])
+def test_one_huge_target_does_not_multiply_all_predictions(seed):
+    """It decides the weights of the parts, which are then about 38 and 5."""
+    rng = np.random.default_rng(seed)
+    X = rng.normal(size=(100, 2))
+    y = np.exp(3 * X[:, 0] + X[:, 1] + rng.normal(size=100))
+    with pytest.warns(UserWarning, match="A few extreme values of y dominate the fit"):
+        model = RampBoostRegressor().fit(X, y)
+    assert model.score(X, y) > 0.5
+    assert model._model.n_rules_ == model.n_rules_
+
+
+@pytest.mark.parametrize("best", ["rules", "logarithm"])
+def test_wrong_weights_leave_the_part_with_the_lowest_held_out_error(monkeypatch, best):
+    monkeypatch.setattr(_model, "GP_TRIM", np.inf)  # always weigh the prototype rules...
+    monkeypatch.setattr(_model, "nnls", lambda parts, y: (np.array([30.0, 0.25]), 0.0))  # ...badly
+    rng = np.random.default_rng(0)
+    X = rng.uniform(-1, 1, (80, 2))
+    signal = 2 * X[:, 0] + X[:, 1] + 0.1 * rng.normal(size=80)
+    y = 10 + signal if best == "rules" else np.exp(signal)
+    with pytest.warns(UserWarning, match="extreme values"):
+        model = RampBoostRegressor(max_rules=40).fit(X, y)
+    core = model._model
+    assert core.gp_ is None
+    if best == "rules":
+        assert core.log_model_ is None
+        expected = core.decision_function(X)
+    else:
+        expected = np.exp(core.log_model_.decision_function(X))
+    np.testing.assert_allclose(model.predict(X), expected, rtol=1e-12)
+    assert core.n_rules_ == model.n_rules_
+
+
 def test_no_prototype_rules_when_they_do_not_predict_rows_held_out():
     """A jump at a corner is easy for ramps and hard for a smooth function."""
     rng = np.random.default_rng(0)

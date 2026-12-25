@@ -59,6 +59,8 @@ The first three additions are kept only if they lower the held-out error by a se
 - A model of the logarithm of the target, in regressions with positive targets that did not take the longer model. It is mixed with the first model or replaces it.
 - A Gaussian process, in regressions that did not take the longer model. It predicts a row from its similarity to training rows [8]. Similarity is a product of bell curves, one per column, so each of its reference rows (at most 100) can be written as a fuzzy rule [9]: `IF the row is near this training row`, followed by a linear formula. Its share of the prediction, at most one half, comes from a least-squares fit on held-out predictions with weights that cannot be negative, as in stacked regressions [10].
 
+One target far larger than the others can decide the weights of the last two parts alone, and make all predictions many times too large. If the model then predicts its own training rows clearly worse than their mean does, `fit` gives a warning and keeps one part only: the rules or the model of the logarithm.
+
 ## Cross-validation and groups
 
 With `groups`, no fold of the cross-validation separates rows of one group. Two steps ignore the groups, both in regression models that grow past 100 rules. There, the search uses leave-one-row-out errors (the error on each row for weights fitted without it), and so does the choice of the penalty on the linear formulas. `max_rules=100` avoids both steps.

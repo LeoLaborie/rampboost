@@ -64,6 +64,7 @@ from ._config import (
     LOG_CLIP,
     LOG_TOL,
     LOG_WIN,
+    MEAN_TOL,
     MERGE_TOL,
     MISSING,
     NUMERICAL_ERRORS,
@@ -106,6 +107,7 @@ class _RuleBooster:
       and "stack" if it is added to F. ``log_model_`` is F2, ``log_factor_`` is c, ``add_weight_``
       is a, and F2(x) is kept between ``log_lo_`` and ``log_hi_``;
     - ``gp_``: the Gaussian process G or None, and ``gp_w_ = (s, t)``;
+    - ``weights_left_out_``: whether a and c, then s and t, were left out (see ``_keep_one_part``);
     - ``n_rules_``: the number of rules of all parts together. A constant model has one rule, with a
       weight of 0;
     - ``alpha_ratio_``, ``slope_ratio_``: the penalty ratios of the weights and of the slopes that
@@ -138,6 +140,7 @@ class _RuleBooster:
         # Prototype rules
         self.gp_ = None
         self.gp_w_ = (1.0, 0.0)
+        self.weights_left_out_ = False
         # Regression: held-out predictions, one array per fold, of F and then of R
         self.oof_ = None
         self.coof_ = None
@@ -151,10 +154,13 @@ class _RuleBooster:
         self._fit_rules(X, y, folds)
         if self.oof_ is not None and not self.extended_ and np.all(np.isfinite(y)):
             self.coof_ = self.oof_
+            n_rules = self.n_rules_
             if self.cfg.log_target and float(y.min()) > 0.0:
                 self._try_exponential_part(X, y, folds)
             if self.cfg.gp_on:
                 self._try_prototypes(X, y, folds)
+            if (self.log_target_ or self.gp_ is not None) and self._is_worse_than_the_mean(X, y):
+                self._keep_one_part(X, y, folds, n_rules)
         return self
 
     # ---- The rules and their weights: F
@@ -713,6 +719,35 @@ class _RuleBooster:
             if best[1] is not None:
                 break
         return best
+
+    def _is_worse_than_the_mean(self, X, y):
+        """Whether the mean of y would predict the training rows better, by ``MEAN_TOL``."""
+        of_mean = float(np.sum((y - y.mean()) ** 2))
+        return float(np.sum((y - self.predict(X)) ** 2)) > of_mean * (1.0 + MEAN_TOL)
+
+    def _keep_one_part(self, X, y, folds, n_rules):
+        """Keep F or exp(F2) alone, with a weight of 1. ``n_rules`` is the number of rules of F.
+
+        The weights of the parts (a and c, then s and t) come from least squares on the held-out
+        rows. One target far larger than the others can decide them alone. If it is predicted 30 times
+        too low when it is held out, the weights multiply all the predictions by about 30. They are
+        then left out, and the part with the lowest held-out error is used. It is F if exp(F2) is
+        worse than the mean too.
+        """
+        self.weights_left_out_ = True
+        self.gp_, self.gp_w_ = None, (1.0, 0.0)
+        if self.log_target_:
+            target = np.concatenate([y[held_out] for _, held_out in folds])
+            first = np.concatenate(self.oof_)
+            second = np.concatenate(self.log_model_.oof_)
+            power = np.exp(np.clip(second, self.log_lo_, self.log_hi_))
+            self.log_mode_, self.add_weight_, self.log_factor_ = "log", 0.0, 1.0
+            self.n_rules_ = self.log_model_.n_rules_
+            is_better = np.sum((target - power) ** 2) < np.sum((target - first) ** 2)
+            if is_better and not self._is_worse_than_the_mean(X, y):
+                return
+        self.log_target_, self.log_model_ = False, None
+        self.n_rules_ = n_rules
 
     # ---- Predictions
 

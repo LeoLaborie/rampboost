@@ -225,6 +225,14 @@ class _BaseRampBoost(BaseEstimator):
                 RuntimeWarning,
                 stacklevel=3,
             )
+        if core.weights_left_out_:
+            warnings.warn(
+                "A few extreme values of y dominate the fit. The model may be poor. If y is positive, "
+                "try fitting its logarithm, for example with "
+                "sklearn.compose.TransformedTargetRegressor.",
+                UserWarning,
+                stacklevel=3,
+            )
 
         _drop_fit_leftovers(core, settings)
         self._model = core
