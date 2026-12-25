@@ -99,10 +99,12 @@ def comparable(text):
 
 
 def without_numbers(text):
-    """The same lines in alphabetical order, with # for each number: column names and signs stay."""
+    """The text with # for each number, and the rules in alphabetical order. Names and signs stay."""
     text = re.sub(r"\bR\d+\b", "R", text)
     text = re.sub(r"(?<!\w)\d+(\.\d+)?(e[+-]?\d+)?", "#", text)
-    return "\n".join(sorted(" ".join(line.split()) for line in text.splitlines())) + "\n"
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    rules = iter(sorted(line for line in lines if line.startswith("R ")))
+    return "\n".join(next(rules) if line.startswith("R ") else line for line in lines) + "\n"
 
 
 @pytest.mark.parametrize("page", [README, GUIDE], ids=name)
