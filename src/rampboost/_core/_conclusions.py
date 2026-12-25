@@ -298,7 +298,7 @@ def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast=False)
     Returns {choice: (loss, outputs)} for the held-out rows.
 
     The system has one equation per column or per row, whichever is fewer. With ``fast``, it is
-    solved in float32 and then corrected, which leaves a relative error close to 1e-10.
+    solved in float32, then corrected until a correction is below 1e-10 of the solution.
     """
     train, held_out = fold
     M_train, M_held_out, zstats, rstats = design
