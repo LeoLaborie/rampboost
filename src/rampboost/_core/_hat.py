@@ -1,3 +1,38 @@
+"""A smaller basis for the candidate conditions, and bounds computed in it.
+
+The problem. The search multiplies its data by the memberships of every candidate condition (called
+a label here), a matrix Phi with one row per data row and one column per label. A column of the data
+with 11 candidate bounds gives 54 labels: 27 ramps, each in the versions ``high`` and ``low``. These
+54 columns are all sums of the same 10 unit ramps and of a constant.
+
+A unit ramp (a "hat" in the names of this file) rises from 0 to 1 between two neighbouring bounds
+k_s and k_(s+1) of a column. The simple version:
+
+    H_0 = 1    and    H_s(x) = clip((x - k_s) / (k_(s+1) - k_s), 0, 1)
+    high(a..b) = sum over s of c_s H_s    c_s = (k_(s+1) - k_s) / (b - a) between a and b, else 0
+    low(a..b)  = 1 - high(a..b)
+    x missing: each H_s is 0, and a flag column times (membership of a missing value - constant)
+    Phi = H C                             C is sparse: one column of numbers c per label
+    X Phi = (X H) C                       any product with the labels
+    ||R c||^2 = c' (R'R) c                explained part of a label, for R = U' diag(m) H
+    H_s H_r = H_r    if s < r             for one data column: H_s is 1 where H_r starts
+    Phi^2 = [H, H^2] S                    from the line above; S is sparse too
+
+In ||R c||^2, U' is the matrix of _ut in ``_linalg.py`` and m is the membership of the rule that the
+label would extend. The numbers c of one label only touch the constant and one column of the data,
+so only a small block of R'R is needed.
+
+Why this is faster: the products have one column per unit ramp instead of one per label. It is used
+when H has at most ``HATS_MAX`` times as many columns as Phi. The other labels (``x is missing``,
+and the labels of columns with few different values) keep their own column in H.
+
+Some functions return a bound or a yes/no answer instead of the products: they prove that no label
+can win, so that the search can stop. A proof covers the rounding errors of the shortcut.
+
+``tests/test_core_search.py`` checks that H C gives back every label, and that the searches in this
+basis find a rule with the same score as the plain search.
+"""
+
 import math
 
 import numpy as np
@@ -9,13 +44,24 @@ from ._linalg import _smm, _sorted_t, _spm
 
 
 def _hat_sq(h, Hb, aux):
-    """h @ Phi**2 by the ramp basis."""
+    """h' Phi^2 for one vector h: the sum over the rows of h times each squared membership.
+
+    Uses H^2 = H - D with D = H (1 - H). D is sparse, because it is 0 where a ramp is 0 or 1.
+    """
     x = h @ Hb
     return aux["S2"].T @ np.concatenate([x, x - aux["DT"] @ h])
 
 
 def _lean_context(cfg, PT, hb, tr, var_of):
-    """Context and hat design on rows tr from those of all rows."""
+    """The search context of _context and the basis, for the rows ``tr`` only, with little memory.
+
+    ``PT`` holds the memberships of all rows, one label after the other, and ``hb`` the result of
+    _hat_design on all rows. The memberships of the rows ``tr`` are read in ``PT`` when needed, not
+    copied. In the context, the squared memberships are replaced by their sums, and the float32 copy
+    by None.
+
+    Returns (context, basis).
+    """
     rows = np.asarray(tr, dtype=np.intp)
     n = rows.size
     L = PT.shape[0]
@@ -36,9 +82,16 @@ def _lean_context(cfg, PT, hb, tr, var_of):
 
 
 def _hat_design(X, P, specs_v):
-    """Basis (rows x B) and sparse coefficients (B x L) of one vocabulary's labels: unit
-    ramps over the knot intervals and missing flag of each variable with 3+ knots and
-    HAT_DISTINCT values, plus a constant; other labels own columns; _hat_aux."""
+    """Write the labels of one vocabulary as Phi = H C.
+
+    ``P`` is Phi, and ``specs_v`` holds (column, kind, a, b, membership of a missing value) per
+    label. A column of the data gets unit ramps if it has at least 3 different bounds, fewer bounds
+    than labels, and at least ``HAT_DISTINCT`` different values. If H C differs from Phi by more
+    than 1e-9 somewhere in its labels, they keep their own columns.
+
+    Returns H, H in float32, C, and the tables of _hat_aux. ``labs`` is added to the tables: the
+    labels of each column of the data.
+    """
     n, L = P.shape
     byvar = {}
     for l, sp in enumerate(specs_v):
@@ -46,7 +99,9 @@ def _hat_design(X, P, specs_v):
             byvar.setdefault(int(sp[0]), []).append(l)
     cols, ri, ci, vals = ([np.ones(n)], [], [], [])
     done = np.zeros(L, dtype=bool)
+    # first column in H, number of columns, has a missing flag
     blocks = []
+    # label -> its block
     lab_blk = {}
     for j, ls in byvar.items():
         knots = np.unique(np.array([specs_v[l][2:4] for l in ls], dtype=np.float64))
@@ -102,8 +157,29 @@ def _hat_design(X, P, specs_v):
 
 
 def _hat_aux(H, C, blocks, lab_blk, own, own_col, L):
-    """Gram layout (block v: slot 0 = constant, then its basis columns; projection
-    c' G_v c) and squares on [1, H, H^2] (unit ramps of a variable: H_s H_r = H_r, s < r)."""
+    """Tables that the products in the basis need.
+
+    A block is the set of unit ramps, and the missing flag, of one column of the data. ``blocks``
+    holds (first column in H, number of columns, has a missing flag) per block, ``lab_blk`` the
+    block of each label, ``own`` the labels with a column of their own and ``own_col`` these
+    columns.
+
+        J     columns of H used by each block: the constant, then its own (V x W1, padded with 0)
+        Om    c'Gc for each label = Om times the entries of the V matrices G = R'R (W1 x W1 each)
+        hat   the labels made of unit ramps, in the order of the rows of Om
+        S2    Phi^2 = [H, H^2] S2
+        DT    transpose of H (1 - H)
+        CT, S2T, CTa    transposes of C, of S2 and of |C|, stored by rows
+        cn2   squared length of each column of C
+        c1max, s2max    largest sum of absolute values in a column of C and of S2
+
+    For S2, write a label as c_0 + c_1 H_1 + c_2 H_2 + ... Since H_s H_r = H_r for s < r, its square
+    is
+
+        c_0^2 + sum over s of 2 c_s (c_0 + c_1 + ... + c_(s-1)) H_s + c_s^2 H_s^2
+
+    and a missing flag with the number c adds 2 c_0 c + c^2 where the value is missing.
+    """
     n, B = H.shape
     V = len(blocks)
     W1 = 1 + max([w for _, w, _ in blocks] + [0])
@@ -159,6 +235,7 @@ def _hat_aux(H, C, blocks, lab_blk, own, own_col, L):
     S2 = csr_array(
         (np.concatenate(vals), (np.concatenate(rows), np.concatenate(labs))), shape=(2 * B, L)
     )
+    # H (1 - H), exactly 0 for the constant and the missing flags
     D = H * (1.0 - H)
     D[:, 0] = 0.0
     for v in np.flatnonzero(mis):
@@ -183,8 +260,14 @@ def _hat_aux(H, C, blocks, lab_blk, own, own_col, L):
 
 
 def _hat_proj(R, nb, aux, L):
-    """For nb blocks of rows of R (rows x basis), the squared norm over each block of the
-    combination of the basis columns giving every label (nb x L)."""
+    """Explained part of every label, for several rules to extend at once.
+
+    R holds ``nb`` blocks of rows, one per rule m_b: the block is U' diag(m_b) H. Returns one row
+    per rule and one column per label l, ||U' diag(m_b) phi_l||^2.
+
+    For a label made of unit ramps this is c'Gc, where G holds the products between the columns of R
+    that belong to its block. For the others it is the squared length of one column of R.
+    """
     J, W1, V = (aux["J"], aux["W1"], aux["V"])
     hat, own, own_col = (aux["hat"], aux["own"], aux["own_col"])
     k1 = R.shape[0] // nb
@@ -200,33 +283,42 @@ def _hat_proj(R, nb, aux, L):
 
 
 def _bar_hat(R, nb, aux, L, num, hq, bad, alpha, bar):
-    """True if no candidate (b, l) outside bad scores above bar in _search through a hat
-    design. R is the exact float32 product with the basis; its projections by _hat_proj
-    (Grams) differ from those through the sparse map by float64 rounding only, bounded by
-    1e-10 ||R_b||^2 ||c_l||^2 (both are within ~(k1 + W1^2 + nnz) eps of the exact value),
-    and the scores are monotone in the projections."""
+    """True if it is certain that no candidate rule scores above ``bar``.
+
+    A candidate is a pair (b, l): a rule m_b of the beam and a label l. ``bad`` marks the pairs that
+    are not allowed. The score grows with the explained part, so an upper bound of the explained
+    part gives an upper bound of the score. ``hq`` can be a lower bound of m'Hm, which also raises
+    the score.
+
+    R is a float32 product, and the search would use this same R. Only what follows is bounded, the
+    two ways to get the explained part from R: they differ by float64 rounding, less than 1e-10
+    times ||R_b||^2 ||c_l||^2.
+    """
     pr = _hat_proj(R, nb, aux, L)
     k1 = R.shape[0] // nb
     R3 = R.reshape(nb, k1, R.shape[1])
     d2 = np.einsum("bkj,bkj->b", R3, R3)[:, None] * aux["cn2"][None, :]
+    # upper bounds of the explained parts, then of the scores
     ph = (np.sqrt(np.maximum(pr + 1e-10 * d2, 0.0)) + 1e-10 * np.sqrt(d2)) ** 2 * (1.0 + 1e-10)
     sc = num / np.maximum(hq + alpha - ph, alpha)
     return bool(np.all(sc[~bad] <= bar))
 
 
 def _cov_bad(MT, Hb, aux, min_cov, max_cov, Phi):
-    """(cov < min_cov) | (cov > max_cov) for the coverages cov = MT @ Phi of _search,
-    through the hat basis when no coverage is near a threshold. Phi = Hb C to 1e-9 (the
-    check of _hat_design) and M, Hb, Phi >= 0, so the basis value and the exact product
-    are both within gamma_n (1 + c1max) msum (float) plus 1e-9 msum (basis) of the real
-    one: outside twice that band of both thresholds, the two masks agree; a value in the
-    band: the exact product (the same as _search's)."""
+    """Marks the pairs (b, l) whose sum of memberships is below ``min_cov`` or above ``max_cov``.
+
+    ``MT`` holds the rules of the beam, one per row. The sums are computed in the basis. Phi = H C
+    holds within 1e-9, and rounding is bounded, so a sum far enough from both limits is on the right
+    side. If one sum is too close to a limit, all are computed again from Phi itself.
+    """
     n, B = (MT.shape[1], Hb.shape[1])
     X = MT @ Hb
     ca = _spm(X, aux["CT"])
+    # Column 0 of the basis is the constant, so X[:, 0] holds the sums of m_b.
     ms = float(X[:, 0].max())
     gam = (n + B + 4 * aux["W1"] + 16) * 2.0 ** (-53)
     bnd = ms * (2e-09 + 4.0 * gam * (aux["c1max"] + 1.0))
+    # A sum of memberships is at most the sum of m_b: often no pair can reach max_cov.
     hi = ms * (1.0 + 1e-06) + bnd >= max_cov
     if ((ca > min_cov - bnd) & (ca < min_cov + bnd)).any() or (
         hi and ((ca > max_cov - bnd) & (ca < max_cov + bnd)).any()
@@ -240,12 +332,13 @@ def _cov_bad(MT, Hb, aux, min_cov, max_cov, Phi):
 
 
 def _hq_low(W, Hb, aux):
-    """Lower bound of hq = W @ Phi2 (rows of W: h m_b^2 >= 0) through the squares map of
-    the hat basis, Phi^2 = [H, H^2] S2 (unit ramps of a variable: H_s H_r = H_r, s < r;
-    [H, H^2] kept in aux): Phi = H C to 1e-9 with 0 <= Phi <= 1, so Phi^2 to 2.0001e-9;
-    every float sum (and S2's coefficients) is within gamma (1 + s2max) of sums bounded
-    by wsum = sum_i W_bi."""
+    """Lower bound of W Phi^2, that is of m'Hm for every candidate, computed in the basis.
+
+    W holds h m_b^2 for one rule of the beam per row. The margin covers the 1e-9 between Phi and H
+    C, and the rounding of the sums. [H, H^2] is kept in ``aux`` for the next call.
+    """
     n = W.shape[1]
+    # [H, H^2] is kept with the H it comes from: a copy of aux can hold another H.
     kept = aux.get("HH")
     if kept is not None and kept[0] is Hb:
         HH = kept[1]
@@ -259,11 +352,16 @@ def _hq_low(W, Hb, aux):
 
 
 def _bar_rej(UM, M, Ut, chb, L, num, hq, cov, bad, alpha, bar):
-    """_bar_hat for _search without hb, through a hat design too wide for the search
-    (chb): UM's product with its basis stands for UM @ Phi32. Both float32 sums are
-    within gamma_n of the exact ones; the basis reproduces Phi to 1e-9 (float32 to u);
-    |a_kr| <= m_rb max_r |U'_kr| (1 + u)^2, so the gap of each projection coordinate is
-    below max|U'_k| w_bl, w through cov and (M'H)|C|."""
+    """_bar_hat for a search that works with the labels themselves, not with the basis.
+
+    It serves when the basis ``chb`` is too wide to replace the labels in the search. One product
+    with it can still prove that no candidate beats ``bar``, which saves the wider product with the
+    labels.
+
+    The search would use the float32 product of UM with the labels, here replaced by a product with
+    the basis. The bound must therefore also cover the float32 rounding of both products, and the
+    1e-9 between Phi and H C.
+    """
     Hc, Hc32, _, aux = chb
     n, nb = M.shape
     R = (UM @ Hc32).astype(np.float64)
@@ -273,6 +371,7 @@ def _bar_rej(UM, M, Ut, chb, L, num, hq, cov, bad, alpha, bar):
     d2 = np.einsum("bkj,bkj->b", R3, R3)[:, None] * aux["cn2"][None, :]
     u = 2.0 ** (-24)
     gam = n * u / (1.0 - n * u)
+    # Between the two float32 products, row k of the result differs by at most ut[k] * w.
     ut = np.abs(Ut).max(axis=1)
     cH = _spm(M.T @ Hc, aux["CTa"])
     w = (gam + 2.0 * u) * (1.0 + 1e-06) * (np.abs(cov) + cH) * (1.0 + 1e-09) + 2e-09 * (
@@ -288,7 +387,16 @@ def _bar_rej(UM, M, Ut, chb, L, num, hq, cov, bad, alpha, bar):
 
 
 class _HatInc:
-    """Beam projections by per-variable Grams of (U o m)' Hb, grown with U'."""
+    """Explained parts in regression, kept from one search to the next.
+
+    In regression all row weights are 1, and a new rule adds a row to U' without changing the
+    others. For a rule m of the beam, G = R'R with R = U' diag(m) H is a sum over the rows of U'. So
+    G is kept for each rule met in a beam, and only the new rows of U' are added.
+
+        sq1     sum of the squared memberships of every label
+        memo    rule -> (rows of U' already counted, G of every block, sums for the ``own`` labels)
+        UT, kt  the rows of U' received so far, stored as columns, and their number
+    """
 
     def __init__(self, hb, Phi2):
         self.hb = hb
@@ -298,6 +406,11 @@ class _HatInc:
         self.kt = 0
 
     def proj(self, beam, M, Ut):
+        """||U' diag(m_b) phi_l||^2, one row per rule of the beam and one column per label.
+
+        ``M`` holds the memberships of the rules, one per column. When many rows of U' are new, a
+        rule that is 0 on more than a fifth of the data is multiplied without these rows.
+        """
         Hb, _, _, aux = self.hb
         J, W1, V = (aux["J"], aux["W1"], aux["V"])
         hat, own, own_col = (aux["hat"], aux["own"], aux["own_col"])
@@ -352,6 +465,10 @@ class _HatInc:
 
 
 def _big_hb(cfg, X, P, cols, specs):
+    """The basis for the labels ``cols`` in a classification with many rows, or None.
+
+    None in regression, below ``BIG_ROWS`` rows, or if the basis has too many columns to be useful.
+    """
     if cfg.task != "binary" or X.shape[0] < BIG_ROWS:
         return None
     sp = [specs[int(c)] for c in cols]
