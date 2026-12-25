@@ -39,7 +39,8 @@ from rampboost import RampBoostClassifier, RampBoostRegressor
 from rampboost._core import _search as search_module
 from rampboost._core._candidates import _CertFail, _CertProj, _IncProj
 from rampboost._core._config import FINE, HIGH, LOW, MISSING, _Settings
-from rampboost._core._grow import _grow_inc, _grow_lean, _grow_steps, _swap
+from rampboost._core._greedy import _grow
+from rampboost._core._grow import _grow_lean, _grow_steps, _swap
 from rampboost._core._hat import _hat_design, _HatInc, _lean_context
 from rampboost._core._labels import _build_labels, _context, _rule_matrix
 from rampboost._core._search import _search, _search_hb, _search_hinc
@@ -465,7 +466,8 @@ def test_every_step_adds_the_best_rule_in_classification(monkeypatch, little_mem
 def test_every_step_adds_the_best_rule_when_a_regression_path_is_continued():
     problem = make_problem("regression", missing=True)
     start = [(0,), (1,)]
-    rules = _grow_inc(problem.cfg, problem.context, problem.y, [3] * 10, problem.alpha, start)
+    arguments = (problem.cfg, problem.context, problem.y, [3] * 10, problem.alpha)
+    rules = _grow(*arguments, start=start, many_rows=True)
     assert (rules[:2], len(rules)) == (start, 10)
     assert_best_at_every_step(problem, rules, n_given=2)
 

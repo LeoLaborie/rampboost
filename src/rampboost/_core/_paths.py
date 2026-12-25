@@ -25,7 +25,6 @@ from ._config import (
     SELECT_TOL,
 )
 from ._greedy import _depths, _grow
-from ._grow import _grow_inc
 from ._loss import _f1
 from ._validation import _oof_paths
 
@@ -204,7 +203,10 @@ def _extend(training, paths, choices, setting, ratio, leave_one_out):
 
 
 def _longer_paths(training, vocabulary, depths, start=None, shortcut=False, leave_one_out=False):
-    """One path per fold, from the rules of ``start``, and ``losses[fold, size - 1, ratio]``."""
+    """One path per fold, from the rules of ``start``, and ``losses[fold, size - 1, ratio]``.
+
+    ``shortcut``: update the last solution at each step, as with many rows. Only rounding differs.
+    """
     cfg, folds = training.cfg, training.folds
     paths = []
     losses = np.zeros((len(folds), len(depths), len(ALPHA_GRID)))
@@ -214,20 +216,17 @@ def _longer_paths(training, vocabulary, depths, start=None, shortcut=False, leav
         y = training.y[train]
         penalty = ALPHA_GEN * training.curvature(len(train))
         first = [] if start is None else start[fold]
-        if shortcut:
-            rules = _grow_inc(cfg, context, y, depths, penalty, first)
-        else:
-            rules = _grow(
-                cfg,
-                context,
-                y,
-                depths,
-                penalty,
-                start=first,
-                leave_one_out=leave_one_out,
-                track_novelty=True,
-                many_rows=training.many_rows,
-            )
+        rules = _grow(
+            cfg,
+            context,
+            y,
+            depths,
+            penalty,
+            start=first,
+            leave_one_out=leave_one_out,
+            track_novelty=not shortcut,
+            many_rows=shortcut or training.many_rows,
+        )
         paths.append(rules)
         losses[fold] = training.losses(vocabulary, rules, fold, len(depths))
     return paths, losses

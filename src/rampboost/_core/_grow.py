@@ -14,8 +14,6 @@ classification, this file has three shortcuts that find the same rules, up to ro
 
 ``_grow_lean`` grows the same paths with less memory.
 
-In regression, ``_grow_inc`` makes a path longer.
-
 ``_swap`` corrects a finished list: a rule that was the best one when it came in may be of little
 use once the others are there.
 """
@@ -25,7 +23,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from ._config import BIG_ROWS, MAX_SWAPS, SWAP_TOL, SWAP_TRY
-from ._greedy import _grow_many_rows, _Novelty, _start_novelty
+from ._greedy import _Novelty, _start_novelty
 from ._hat import _HatInc
 from ._labels import _Ctx, _rule_matrix
 from ._linalg import _gs_add, _gs_basis, _spm, _ut, _ut_tri
@@ -260,18 +258,6 @@ def _grow_lean(cfg, ctx, y, depth, kmax, alpha, hb, store):
         novelty=novelty,
     )
     return _path_steps(state, depth, kmax)
-
-
-# ---- regression
-
-
-def _grow_inc(cfg, ctx, y, depths, alpha, start):
-    """Make a path longer, in regression: the rules of ``start``, then new ones, up to
-    ``len(depths)`` rules in all. Rule k has at most ``depths[k]`` conditions.
-
-    This is ``_grow`` with the updates of ``_grow_many_rows``, for any number of rows.
-    """
-    return _grow_many_rows(cfg, ctx, y, depths, alpha, start, False, False)
 
 
 # ---- swaps
