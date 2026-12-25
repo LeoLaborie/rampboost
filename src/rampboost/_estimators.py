@@ -666,6 +666,7 @@ def _warn_about_scale(y):
 @contextmanager
 def _computing(n_threads):
     """Limit the threads, and silence numpy: on macOS it can warn about errors that did not occur."""
+    _check_n_threads(n_threads)  # it may have changed since fit
     with blas_threads(n_threads), np.errstate(all="ignore"):
         yield
 
