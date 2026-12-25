@@ -41,7 +41,7 @@ from rampboost._core._candidates import _CertFail, _CertProj, _IncProj
 from rampboost._core._config import FINE, HIGH, LOW, MISSING, _Settings
 from rampboost._core._grow import _grow_inc, _grow_lean, _grow_steps, _swap
 from rampboost._core._hat import _hat_design, _HatInc, _lean_context
-from rampboost._core._labels import _build_labels, _context
+from rampboost._core._labels import _build_labels, _context, _rule_matrix
 from rampboost._core._search import _search, _search_hb, _search_hinc
 
 INTERCEPT_PENALTY = 1e-6
@@ -203,6 +203,9 @@ def test_membership_of_a_rule_is_the_product_of_its_conditions():
     for step in steps:
         product = np.prod(problem.memberships[:, step.rule], axis=1)
         np.testing.assert_allclose(step.membership, product, rtol=1e-14)
+    assert max(len(step.rule) for step in steps) == 3
+    table = _rule_matrix(problem.memberships, [step.rule for step in steps])
+    np.testing.assert_allclose(table, np.column_stack([s.membership for s in steps]), rtol=1e-14)
 
 
 # What the search may return.

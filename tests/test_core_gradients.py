@@ -78,10 +78,11 @@ def test_gradient_of_the_loss_by_the_bounds(monkeypatch, task):
     )
 
 
-def test_optimiser_finds_the_bounds_that_made_the_target():
+@pytest.mark.parametrize("bounds", [(-0.3, 0.9), (0.4, 0.9)], ids=["move up", "move down"])
+def test_optimiser_finds_the_bounds_that_made_the_target(bounds):
     x = np.linspace(-1, 1, 200)
     y = 5 + 3 * np.clip((x - 0.2) / 0.4, 0, 1)  # high(0.2..0.6)
-    layout = _layout([(0,)], [(0, HIGH, -0.3, 0.9, 0.5)].__getitem__)
+    layout = _layout([(0,)], [(0, HIGH, *bounds, 0.5)].__getitem__)
     [(start, end)] = _refine_path(
         _Settings(task="regression", seed=0), x[:, None], y, layout, np.full(2, 1e-6), (80,)
     )

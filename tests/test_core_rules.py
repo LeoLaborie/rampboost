@@ -62,6 +62,14 @@ def test_training_memberships_are_between_zero_and_one():
     assert memberships.max() == 1.0
 
 
+def test_some_conditions_cover_nearly_the_whole_column():
+    """From the lowest to the highest quantile of each of the two sets of candidate bounds."""
+    X = np.random.default_rng(0).normal(size=(200, 1))
+    bounds = {label[2:4] for label in _build_labels(X)[0]}
+    for lowest, highest in [(0.03, 0.97), (0.05, 0.95)]:
+        assert tuple(float(np.quantile(X, q)) for q in (lowest, highest)) in bounds
+
+
 def test_no_condition_on_a_constant_column():
     labels, _, _ = _build_labels(training_table())
     assert {label[0] for label in labels} == {0, 1}
