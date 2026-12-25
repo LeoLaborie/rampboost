@@ -9,6 +9,7 @@ runs the pages and writes the outputs that changed into them.
 
 import ast
 import contextlib
+import csv
 import doctest
 import inspect
 import io
@@ -130,31 +131,40 @@ def test_numbers_quoted_in_the_readme():
     X, y = data.data, data.target_names[data.target]
     readme = " ".join(README.read_text(encoding="utf-8").split())
 
-    scores, linear_scores, columns = [], [], Counter()
+    scores, longer_scores, linear_scores = [], [], []
+    columns, longer_sizes = Counter(), []
     for seed in range(10):
         X_train, X_test, y_train, y_test = train_test_split(X, y, random_state=seed)
         model = RampBoostClassifier(compact=True, max_rules=6).fit(X_train, y_train)
         scores.append(model.score(X_test, y_test))
+        longer = RampBoostClassifier(compact=True).fit(X_train, y_train)
+        longer_scores.append(longer.score(X_test, y_test))
+        longer_sizes.append(longer.n_rules_)
         linear = make_pipeline(StandardScaler(), LogisticRegression()).fit(X_train, y_train)
         linear_scores.append(linear.score(X_test, y_test))
         rules = model.export_rules()["rules"]
         columns.update({c["feature"] for rule in rules for c in rule["conditions"]})
         if seed == 0:
-            longer = RampBoostClassifier(compact=True).fit(X_train, y_train)
             assert f"s for {len(X_train)} rows" in readme
-            assert (
-                f"It classifies {scores[0]:.0%} of the {len(X_test)} test rows correctly. Without "
-                f"`max_rules`, it keeps {longer.n_rules_} rules and classifies "
-                f"{longer.score(X_test, y_test):.0%} correctly."
-            ) in readme
+            assert f"It classifies {scores[0]:.0%} of the {len(X_test)} test rows" in readme
+            assert f"the largest `worst area` is {X_train['worst area'].max():.0f}" in readme
 
     assert (
-        f"Over ten random splits, models with `max_rules=6` average {np.mean(scores):.1%} and a "
-        f"logistic regression averages {np.mean(linear_scores):.1%}."
+        f"Over ten random splits, models with `max_rules=6` average {np.mean(scores):.1%}, compact "
+        f"models without `max_rules` ({min(longer_sizes)} to {max(longer_sizes)} rules) "
+        f"{np.mean(longer_scores):.1%}, and a logistic regression {np.mean(linear_scores):.1%}."
     ) in readme
     assert f"the models with `max_rules=6` used {len(columns)} different columns" in readme
     assert "only one column appeared in all ten" in readme
     assert sum(count == 10 for count in columns.values()) == 1
+
+
+def test_number_of_datasets_used_to_develop():
+    with (ROOT / "benchmarks" / "datasets.csv").open(newline="") as file:
+        used = [row["used_to_develop"] == "yes" for row in csv.DictReader(file)]
+    readme = README.read_text(encoding="utf-8")
+    assert f"On {sum(used)} of the {len(used)} datasets, earlier scores guided a choice" in readme
+    assert f"the counts without those {sum(used)}" in readme
 
 
 def test_figure_shows_the_rule_of_the_readme():
@@ -207,6 +217,17 @@ def test_links_to_this_repository(page):
         if not path.exists() or (anchor and anchor not in anchors(path))
     }
     assert not missing
+
+
+@pytest.mark.skipif(".dev" in rampboost.__version__, reason="some files are still to be added")
+@pytest.mark.parametrize(
+    "page", [ROOT / "CONTRIBUTING.md", ROOT / "benchmarks" / "README.md"], ids=name
+)
+def test_files_named_in_the_page_exist(page):
+    named = re.findall(r"[\w./-]+\.(?:csv|json|py|txt)\b", page.read_text(encoding="utf-8"))
+    folders = [ROOT, page.parent, page.parent / "results"]
+    missing = {path for path in named if not any((folder / path).exists() for folder in folders)}
+    assert named and not missing
 
 
 # ---- wording ---------------------------------------------------------------------------------
