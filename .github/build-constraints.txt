@@ -1,5 +1,5 @@
-# Everything that runs while the package is built, at exact versions: a bad release of one of these
-# could change the files sent to PyPI. Update them by hand.
+# Every Python package that runs while the package is built, at exact versions: a bad release of one
+# of these could change the files sent to PyPI. Update them by hand.
 hatchling==1.33.0
 packaging==26.4
 pathspec==1.1.1
