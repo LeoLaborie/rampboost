@@ -192,7 +192,7 @@ def rules_to_text(exported, two_values, had_missing, compact):
         lines += _rule_lines(part["rules"], count + 1, two_values, had_missing)
         count += len(part["rules"])
     if count == 0:
-        lines.append("No rule: no feature lowered the cross-validation error.")
+        lines.append("No rule: the target is constant, no column varies enough, or none helps.")
     if not compact:
         lines = [
             f"Summary of a full model: {_counted(count, 'rule')}, rounded and shortened.",

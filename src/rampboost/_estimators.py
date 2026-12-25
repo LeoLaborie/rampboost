@@ -59,9 +59,9 @@ class _BaseRampBoost(BaseEstimator):
         and :meth:`explain_text`. Numbers are rounded, so use :meth:`export_rules` to
         compute with the rules.
 
-        If ``X`` was an array, or a data frame whose column names are not all strings, the
-        rules call its columns x0, x1... by position. ``predict`` can then not check their
-        order. ``X.columns = X.columns.astype(str)`` turns numbers into names.
+        If ``X`` was an array, or a data frame without any text column name, the rules call
+        its columns x0, x1... by position. ``predict`` can then not check their order.
+        ``X.columns = X.columns.astype(str)`` turns numbers into names.
 
         Returns
         -------
@@ -87,10 +87,11 @@ class _BaseRampBoost(BaseEstimator):
 
         Notes
         -----
-        A model that is not compact can contain values from the training data: the sorted
-        distinct values of a column, and the rows used as centers of prototype rules.
-        Pickle files contain them too. Do not share such a model if the training data
-        must stay private.
+        Every model can contain values from the training data: the ends of a ramp are often
+        values of a column, and pickle files keep the minimum and maximum of each column. A
+        model that is not compact can also contain the sorted distinct values of a column,
+        and the rows used as centers of prototype rules. Do not share a model if the
+        training data must stay private.
         """
         check_is_fitted(self, "n_rules_")
         return rules_to_dict(
@@ -279,14 +280,16 @@ class RampBoostRegressor(RegressorMixin, _BaseRampBoost):
         ``compact=True``. None means the largest allowed value. Cross-validation may keep
         fewer rules.
     random_state : int, RandomState instance or None, default=0
-        Seed of the cross-validation splits. With an integer, the same data in the same
-        row order give the same model, with the same settings, library versions and
-        machine. None gives a new seed at each call to ``fit``.
+        Seed of the cross-validation splits. The same data in the same row order, with the
+        same settings, seed, library versions and machine, give the same model. None gives
+        a new seed at each call to ``fit``.
     n_threads : int or None, default=1
-        Largest number of threads for the linear algebra libraries during ``fit`` and
-        ``predict``. It can lower their current setting, not raise it. None leaves it as
-        it is. More threads are rarely faster on small data. On macOS with Apple
-        Accelerate, 1 needs macOS 15 or later, and larger values let Accelerate decide.
+        Largest number of threads for each linear algebra library during ``fit`` and
+        ``predict``. numpy and scipy often use two separate libraries, so values above 1
+        can use more cores than ``n_threads``. It can lower their current setting, not
+        raise it. None leaves it as it is. More threads are rarely faster on small data. On
+        macOS with Apple Accelerate, 1 needs macOS 15 or later, and larger values let
+        Accelerate decide.
     verbose : int, default=0
         If not 0, print progress lines during ``fit``. Results do not change.
 
@@ -294,7 +297,8 @@ class RampBoostRegressor(RegressorMixin, _BaseRampBoost):
     ----------
     n_rules_ : int
         Number of rules in the fitted model, as counted by ``export_rules``. It is 0 when
-        no feature lowers the cross-validation error.
+        the target is constant, or when every column is constant or almost constant. A
+        model can have rules even if no feature helps.
     n_features_in_ : int
         Number of features seen during ``fit``.
     feature_names_in_ : ndarray of shape (n_features_in_,)
@@ -343,9 +347,9 @@ class RampBoostRegressor(RegressorMixin, _BaseRampBoost):
         groups : array-like of shape (n_samples,), default=None
             Group of each row. Rows of one group are never split between the two sides of
             the internal cross-validation. Use it when rows are not independent, such as
-            repeated measurements of the same sample. At least 2 groups are needed. With
-            ``compact=False``, two later steps use a leave-one-row-out error that ignores
-            groups.
+            repeated measurements of the same sample. At least 2 groups are needed. A model
+            that grows past 100 rules (``compact=False`` only) has two steps that use a
+            leave-one-row-out error and ignore groups. ``max_rules=100`` avoids them.
 
         Returns
         -------
@@ -407,14 +411,16 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
         score. It does so only when the cross-validated F1 score of the second class is
         below 0.8, and uses 0.5 otherwise.
     random_state : int, RandomState instance or None, default=0
-        Seed of the cross-validation splits. With an integer, the same data in the same
-        row order give the same model, with the same settings, library versions and
-        machine. None gives a new seed at each call to ``fit``.
+        Seed of the cross-validation splits. The same data in the same row order, with the
+        same settings, seed, library versions and machine, give the same model. None gives
+        a new seed at each call to ``fit``.
     n_threads : int or None, default=1
-        Largest number of threads for the linear algebra libraries during ``fit`` and
-        ``predict``. It can lower their current setting, not raise it. None leaves it as
-        it is. More threads are rarely faster on small data. On macOS with Apple
-        Accelerate, 1 needs macOS 15 or later, and larger values let Accelerate decide.
+        Largest number of threads for each linear algebra library during ``fit`` and
+        ``predict``. numpy and scipy often use two separate libraries, so values above 1
+        can use more cores than ``n_threads``. It can lower their current setting, not
+        raise it. None leaves it as it is. More threads are rarely faster on small data. On
+        macOS with Apple Accelerate, 1 needs macOS 15 or later, and larger values let
+        Accelerate decide.
     verbose : int, default=0
         If not 0, print progress lines during ``fit``. Results do not change.
 
@@ -426,7 +432,8 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
         Probability of ``classes_[1]`` above which ``predict`` returns it.
     n_rules_ : int
         Number of rules in the fitted model, as counted by ``export_rules``. It is 0 when
-        no feature lowers the cross-validation error.
+        every column is constant or almost constant. A model can have rules even if no
+        feature helps.
     n_features_in_ : int
         Number of features seen during ``fit``.
     feature_names_in_ : ndarray of shape (n_features_in_,)
@@ -691,7 +698,7 @@ def _warn_about_scale(y):
 
 @contextmanager
 def _computing(n_threads):
-    """Limit the threads, and silence numpy: on macOS it can warn about errors that did not occur."""
+    """Limit the threads. Silence numpy: on macOS it can warn about errors that did not occur."""
     _check_n_threads(n_threads)  # it may have changed since fit
     with blas_threads(n_threads), np.errstate(all="ignore"):
         yield

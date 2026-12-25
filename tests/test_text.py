@@ -272,7 +272,7 @@ def test_rules_of_the_exponential_part_continue_the_numbers():
 def test_model_without_rules_says_why():
     assert rule_lines(regression(intercept=-0.1692)) == [
         "prediction = -0.169 + the points of each rule.",
-        "No rule: no feature lowered the cross-validation error.",
+        "No rule: the target is constant, no column varies enough, or none helps.",
     ]
 
 
