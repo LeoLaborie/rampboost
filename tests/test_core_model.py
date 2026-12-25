@@ -6,6 +6,7 @@ the right choice is known, or its weights are computed again from its rules.
 
 import numpy as np
 import pytest
+from sklearn.base import clone
 from test_core_ridge import intercept_and, linear_design, logistic_ridge, ridge
 
 from rampboost import RampBoostClassifier, RampBoostRegressor, _estimators
@@ -253,3 +254,28 @@ def test_prototype_rules_learned_from_a_sample_of_the_rows(monkeypatch, limit, m
     core = RampBoostRegressor().fit(X, y)._model
     assert core.gp_ is not None
     assert np.std(_kernel._gp_values(core.gp_, X) - y) < 0.2 * np.std(y)
+
+
+# ---- units
+
+
+@pytest.mark.parametrize(
+    ("estimator", "make_data", "part"),
+    [
+        (RampBoostRegressor(compact=True, max_rules=6), two_planes, "weights_"),
+        (RampBoostRegressor(max_rules=6), two_planes, "slopes_"),
+        (RampBoostClassifier(max_rules=6), two_planes, "slopes_"),
+        (RampBoostRegressor(), lambda rng: smooth_target(), "gp_"),
+    ],
+    ids=["compact", "formulas", "formulas, binary", "prototypes"],
+)
+def test_model_does_not_depend_on_the_unit_of_the_columns(estimator, make_data, part):
+    """A capacity can be of 1e-13 farads. The unit is a power of 2, so that nothing is rounded."""
+    X, y = make_data(np.random.default_rng(0))
+    y = y > 0 if isinstance(estimator, RampBoostClassifier) else y
+    unit = 2.0**-45
+    expected = clone(estimator).fit(X, y)
+    assert getattr(expected._model, part) is not None
+    found = clone(estimator).fit(unit * X, y)
+    method = "predict" if isinstance(estimator, RampBoostRegressor) else "decision_function"
+    np.testing.assert_array_equal(getattr(found, method)(unit * X), getattr(expected, method)(X))

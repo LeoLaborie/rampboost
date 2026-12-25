@@ -340,6 +340,13 @@ def _counted(number, noun):
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
+def _varies(deviation, largest):
+    """Whether a column with this standard deviation has more than one value. ``largest`` is its
+    largest absolute value. Rounding gives a small deviation, instead of 0, to a constant column. The
+    unit matters: a capacity in farads can have a real deviation of 1e-13."""
+    return deviation > 1e-12 * np.minimum(1.0, largest)
+
+
 class _Monitor:
     """What the core tells its caller: progress lines and steps that failed."""
 

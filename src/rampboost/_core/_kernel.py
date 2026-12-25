@@ -43,7 +43,7 @@ from scipy.linalg import solve_triangular
 from scipy.linalg.lapack import dpotri
 from scipy.optimize import minimize
 
-from ._config import GP_DROP, GP_FEAT, GP_NMAX, GP_PRIOR_SD, GP_RES, NUMERICAL_ERRORS
+from ._config import GP_DROP, GP_FEAT, GP_NMAX, GP_PRIOR_SD, GP_RES, NUMERICAL_ERRORS, _varies
 from ._linalg import _chol_inv
 
 # ---- inputs
@@ -62,7 +62,7 @@ def _gp_stats(X):
         if known.size < 2:
             continue
         spread = float(known.std())
-        if spread > 1e-12:
+        if _varies(spread, np.abs(known).max()):
             mean[j], deviation[j], usable[j] = (float(known.mean()), spread, True)
     return (mean, deviation, usable)
 

@@ -38,7 +38,14 @@ import math
 import numpy as np
 from scipy.optimize import minimize
 
-from ._config import MISSING, NUMERICAL_ERRORS, REFINE_FUN_FACTOR, REFINE_WMAX, REFINE_WMIN
+from ._config import (
+    MISSING,
+    NUMERICAL_ERRORS,
+    REFINE_FUN_FACTOR,
+    REFINE_WMAX,
+    REFINE_WMIN,
+    _varies,
+)
 from ._labels import _cond_data, _cond_design, _cond_mu, _moved_designs
 from ._loss import _bias0, _logloss_sum, _loss, _refit, _refitted_scores, _sigmoid
 
@@ -138,7 +145,8 @@ def _centres_and_widths(Xc, obs, lay, ramps):
     count = np.maximum(obs.sum(axis=0), 1)
     mean = Xc.sum(axis=0) / count  # Xc holds 0 where the value is missing
     deviation = np.sqrt(np.where(obs, (Xc - mean) ** 2, 0.0).sum(axis=0) / count)
-    scale = np.where(deviation > 1e-12, deviation, np.maximum(np.abs(mean), 1.0))[ramps]
+    varies = _varies(deviation, np.abs(Xc).max(axis=0))
+    scale = np.where(varies, deviation, np.maximum(np.abs(mean), 1.0))[ramps]
     # Infinite if the column has no known value in these rows. The centre then does not move.
     smallest = np.where(obs, Xc, np.inf).min(axis=0)[ramps]
     largest = np.where(obs, Xc, -np.inf).max(axis=0)[ramps]

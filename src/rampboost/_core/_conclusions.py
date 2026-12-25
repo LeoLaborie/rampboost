@@ -59,6 +59,7 @@ from ._config import (
     PRIMAL_RATIO,
     RANK,
     RAW,
+    _varies,
 )
 from ._linalg import _ridge_chol, _ridge_solve
 from ._loss import _logloss_sum, _loss, _penalised_logloss, _sig, _sigmoid
@@ -83,7 +84,7 @@ def _z_stats(X):
         if x.size < 2:
             continue
         deviation = float(x.std())
-        if deviation > 1e-12:
+        if _varies(deviation, np.abs(x).max()):
             mean[j], scale[j] = float(x.mean()), deviation
             low[j] = (float(x.min()) - mean[j]) / deviation
             high[j] = (float(x.max()) - mean[j]) / deviation
