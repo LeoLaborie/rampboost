@@ -1023,7 +1023,7 @@ class _RuleBooster:
     def fit(self, X, y, groups=None):
         X = np.asarray(X, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64).ravel()
-        _gemm_tile.cache_clear()  # it depends on the number of threads, which can change between fits
+        _gemm_tile.cache_clear()  # it depends on the number of threads of this fit
         folds = _folds(self.cfg, y, groups)
         self._fit_rules(X, y, folds)
         if self.cfg.gp_on and self.task == "regression" and (self.coof_ is not None):
