@@ -3,8 +3,9 @@
     python score_from_json.py rules.json rows.csv
 
 ``rules.json`` holds ``json.dumps(model.export_rules())``. ``rows.csv`` has a header with the
-column names used in the rules. An empty cell is a missing value. The script prints one line per
-row: the prediction, or the score and the class. Without arguments it runs a small example.
+column names used in the rules. An empty cell is a missing value, and True and False count as 1
+and 0. The script prints one line per row: the prediction, or the score and the class. Without
+arguments it runs a small example.
 
 The format is described in docs/guide.md, under "Rules as JSON".
 """
@@ -32,7 +33,8 @@ def membership(condition, x, feature):
         return float(missing)
     if kind == "near":
         x = feature["mean"] if missing else x
-        return math.exp(-(((x - condition["center"]) / condition["width"]) ** 2) / 2)
+        z = (x - condition["center"]) / condition["width"]
+        return math.exp(-z * z / 2)  # z ** 2 would raise an error for a huge z
     if missing:
         return condition["if_missing"]
     if kind == "shape":
@@ -109,6 +111,12 @@ EXAMPLE = {
 EXAMPLE_ROWS = [{"age": "55", "dose": "4"}, {"age": "", "dose": "2"}]
 
 
+def read_cell(text):
+    """The number in one cell of the CSV file. pandas writes a yes/no column as True and False."""
+    words = {"": math.nan, "True": 1.0, "False": 0.0}
+    return words[text] if text in words else float(text)
+
+
 def main(arguments):
     if arguments:
         rules_path, rows_path = arguments
@@ -120,7 +128,7 @@ def main(arguments):
         model, rows = EXAMPLE, EXAMPLE_ROWS
     names = [feature["name"] for feature in model["features"]]
     for row in rows:
-        total = score(model, {name: float(row[name] or "nan") for name in names})
+        total = score(model, {name: read_cell(row[name]) for name in names})
         if model["task"] == "binary":
             print(total, model["classes"][int(total > model["score_threshold"])])
         else:
