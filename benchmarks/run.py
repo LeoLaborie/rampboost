@@ -2,7 +2,8 @@
 
     python benchmarks/run.py --jobs 8 --python-kumo ../kumo-env/bin/python
 
-Fits already in the file are kept, so after Ctrl-C or a power cut the same command goes on.
+Fits already in the file are kept, so after Ctrl-C or a power cut the same command goes on. A fit
+stopped for its time while others ran is run again at the end, alone.
 Linux only: it reads /proc to watch the memory and the CPU time of each fit.
 """
 
@@ -18,7 +19,6 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from importlib.metadata import distributions
 from pathlib import Path
 
 from models import MODELS
@@ -27,9 +27,14 @@ HERE = Path(__file__).resolve().parent
 N_FOLDS = 4
 CPU_LIMIT = 3600  # seconds of CPU time per fit, tuning and predictions included
 STUCK = 4 * CPU_LIMIT  # seconds since the start: a process that waits forever uses no CPU time
+# End of the reason of a fit stopped for its time while others ran. The same work takes more time
+# when fits share the processor, so this line is not final: the fit runs again, alone, at the end.
+NOT_FINAL = ", next to other fits"
+NOT_RUN = "not run"  # the reason of the Kumo Tabular fits without --python-kumo
 RESERVE = 3  # GB of memory that the benchmark leaves free for the rest of the machine
 GB = 1024**3
 COLUMNS = "dataset fold model version r2 rmse f1_macro auc cpu_seconds peak_gb reason".split()
+STOPPED_FROM_OUTSIDE = (-signal.SIGKILL, -signal.SIGTERM)  # by Linux or a tool, to free memory
 ONE_THREAD = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 LIBC = ctypes.CDLL(None)
 
@@ -67,7 +72,7 @@ class Fit:
         self.limit_gb = 16 if model == "kumo" else 8
         gb += gb_rows * rows + gb_cells * rows * min(columns, 500) / 1000  # 500: its limit
         self.expected_gb = min(gb, self.limit_gb)
-        self.is_alone = False
+        self.is_alone = False  # True: no other fit runs at the same time
 
     def start(self, logs):
         self.log = logs / f"{'-'.join(self.key)}.txt"
@@ -105,12 +110,13 @@ class Fit:
 
     def limit_passed(self):
         """Why the fit fails, or an empty text."""
-        if self.cpu_seconds > CPU_LIMIT:
-            return f"more than {CPU_LIMIT} s of CPU time"
         if self.peak_gb > self.limit_gb:
             return f"more than {self.limit_gb} GB of memory"
+        end = "" if self.is_alone else NOT_FINAL
+        if self.cpu_seconds > CPU_LIMIT:
+            return f"more than {CPU_LIMIT} s of CPU time{end}"
         if time.monotonic() - self.started > STUCK:
-            return f"not finished after {STUCK} s"
+            return f"not finished after {STUCK} s{end}"
         return ""
 
     def row(self):
@@ -159,6 +165,10 @@ class Scores:
         self.path = path
         self.rows = {tuple(row[name] for name in COLUMNS[:3]): row for row in read_rows(path)}
 
+    def reason(self, fit):
+        """Why this fit has no score. Empty if it has one, or no line yet."""
+        return self.rows.get(fit.key, {}).get("reason", "")
+
     def add(self, key, found):
         names = dict(zip(COLUMNS[:3], key, strict=True))
         self.rows[key] = dict.fromkeys(COLUMNS, "") | names | found
@@ -166,18 +176,19 @@ class Scores:
 
 
 def run(fits, scores, jobs, logs):
-    """Run the fits that have no line yet. Return those the machine had no memory for."""
+    """Run the fits that have no final line. Return those the machine had no memory for."""
     waiting = [fit for fit in fits if fit.key not in scores.rows]
     waiting.sort(key=lambda fit: -fit.expected_seconds)
-    running, stopped, given_up = [], [], []  # running: in the order of the starts
+    alone = [fit for fit in fits if scores.reason(fit).endswith(NOT_FINAL)]  # to run at the end
+    running, given_up = [], []  # running: in the order of the starts
     next_message = 0
 
     def set_aside(fit):
         """The machine is short of memory, which says nothing about the model: no line."""
-        (given_up if fit.is_alone else stopped).append(fit)
+        (given_up if fit.is_alone else alone).append(fit)
 
     try:
-        while waiting or running or stopped:
+        while waiting or running or alone:
             for fit in list(running):
                 ended = fit.has_ended()
                 if not ended and not fit.limit_passed():
@@ -185,62 +196,70 @@ def run(fits, scores, jobs, logs):
                 running.remove(fit)
                 if not ended:
                     fit.stop()
-                elif fit.process.returncode == -signal.SIGKILL:  # by Linux, to free memory
+                elif fit.process.returncode in STOPPED_FROM_OUTSIDE:
                     set_aside(fit)
                     continue
                 scores.add(fit.key, fit.row())
-                if reason := scores.rows[fit.key]["reason"]:
+                if reason := scores.reason(fit):
                     print("no score:", *fit.key, "-", reason, flush=True)
+                if reason.endswith(NOT_FINAL):
+                    alone.append(fit)
             if running and free_gb() < RESERVE:
                 fit = running.pop()  # the last one started has the least to lose
                 fit.stop()
                 set_aside(fit)
             while len(running) < jobs and free_gb() > RESERVE:
-                fit = choose(waiting, running)
-                if not fit and not running:  # nothing seems to fit: try one with nothing else
-                    fit = (waiting + stopped + [None])[0]
-                if not fit:
-                    break
-                if fit in waiting:
+                if fit := choose(waiting, running):
                     waiting.remove(fit)
-                else:  # only once all the others are done
-                    stopped.remove(fit)
+                elif running:
+                    break
+                elif waiting:  # nothing seems to fit in the free memory: try the longest
+                    fit = waiting.pop(0)
+                elif alone:  # all the others are done
+                    fit = alone.pop(0)
                     fit.is_alone = True
+                else:
+                    break
                 fit.start(logs)
                 running.append(fit)
             if time.time() > next_message:
-                print(progress(fits, scores.rows, waiting + stopped, running, jobs), flush=True)
+                print(progress(fits, scores, waiting, running, alone, jobs), flush=True)
                 next_message = time.time() + 60
-            time.sleep(0.5)
+            time.sleep(0.2)
     finally:
         for fit in running:
             fit.stop()
     return given_up
 
 
-def progress(fits, rows, waiting, running, jobs):
+def progress(fits, scores, waiting, running, alone, jobs):
     """One line: what is done, what is left, and the time it should take."""
-    done = [fit for fit in fits if fit.key in rows]
-    failed = sum(rows[fit.key]["reason"] != "" for fit in done)
+    left = {fit.key for fit in waiting + running + alone}
+    done = [fit for fit in fits if fit.key in scores.rows and fit.key not in left]
+    failed = sum(scores.reason(fit) != "" for fit in done)
     # The finished fits of a model correct the time expected for its next ones.
     expected, real = Counter(), Counter()
     for fit in done:
-        if rows[fit.key]["cpu_seconds"]:
+        if spent := scores.rows[fit.key]["cpu_seconds"]:
             expected[fit.model] += fit.expected_seconds
-            real[fit.model] += float(rows[fit.key]["cpu_seconds"])
+            real[fit.model] += float(spent)
 
     def seconds(fit):
         ratio = real[fit.model] / expected[fit.model] if expected[fit.model] else 1
         return min(CPU_LIMIT, ratio * fit.expected_seconds)
 
-    left = [seconds(fit) for fit in waiting] + [
-        max(0, seconds(fit) - fit.cpu_seconds) for fit in running
-    ]
-    hours = max([sum(left) / jobs, *left]) / 3600
+    def seconds_left(fit):
+        """A fit that is longer than expected may go up to the limit."""
+        end = seconds(fit)
+        return (end if end > fit.cpu_seconds else CPU_LIMIT) - fit.cpu_seconds
+
+    together = [seconds(fit) for fit in waiting] + [seconds_left(fit) for fit in running]
+    one_by_one = sum(seconds(fit) for fit in alone)
+    hours = (max([sum(together) / jobs, *together]) + one_by_one) / 3600
     return (
         f"{time.strftime('%H:%M')}  {len(done)} of {len(fits)} fits done, {failed} of them without "
-        f"a score. {len(running)} running, {len(waiting)} waiting, about {hours:.1f} h left. "
-        f"{free_gb():.0f} GB of memory free."
+        f"a score. {len(running)} running, {len(waiting)} waiting, {len(alone)} to run alone at "
+        f"the end, about {hours:.1f} h left. {free_gb():.0f} GB of memory free."
     )
 
 
@@ -264,16 +283,13 @@ def write_rows(path, columns, rows):
     temporary.replace(path)
 
 
-def environment():
-    """The machine and the versions of this environment, for environment.json."""
+def machine():
     cpu = next(line for line in open("/proc/cpuinfo") if line.startswith("model name"))
     return {
         "cpu": cpu.split(":")[1].strip(),
         "threads": os.cpu_count(),
         "memory_gb": round(read_gb(Path("/proc/meminfo"), "MemTotal")),
         "system": platform.platform(),
-        "python": platform.python_version(),
-        "packages": dict(sorted((package.name, package.version) for package in distributions())),
     }
 
 
@@ -293,16 +309,36 @@ def parse_arguments():
 
 
 def check_setup(fits, scores):
-    """Stop now for a missing table or package, instead of filling the file with failures."""
+    """Stop now for a missing table or package, instead of filling the file with failures.
+
+    Return what is installed in the environments of these fits.
+    """
     for name in {fit.key[0] for fit in fits}:
         if not (HERE / "data" / f"{name}.tsv.gz").exists():
             sys.exit(f"The table {name} is missing. Run download.py.")
-    for model, python in {(fit.model, fit.python) for fit in fits}:
-        code = f"import importlib.metadata as m; print(m.version('{MODELS[model][1]}'))"
-        installed = subprocess.run([python, "-c", code], check=True, stdout=subprocess.PIPE)
-        found = {row["version"] for key, row in scores.rows.items() if key[2] == model}
-        if found - {"", installed.stdout.decode().strip()}:
-            sys.exit(f"{scores.path} has lines of {model} by another version. Delete them first.")
+    code = "import json, models; print(json.dumps(models.installed()))"
+    environments = {}
+    for model, python in {fit.model: fit.python for fit in fits}.items():
+        name = "kumo" if model == "kumo" else "main"
+        if name not in environments:
+            answer = subprocess.run(
+                [python, "-c", code],
+                env=os.environ | {"PYTHONPATH": str(HERE)},
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            environments[name] = json.loads(answer.stdout)
+        package = MODELS[model][1]
+        if package not in environments[name]["packages"]:
+            sys.exit(f"{python} has no package {package}. README.md says how to install it.")
+        installed = environments[name]["packages"][package]
+        for row in scores.rows.values():
+            if MODELS[row["model"]][1] == package and row["version"] not in ("", installed):
+                sys.exit(
+                    f"{scores.path} has lines of {row['model']} by {package} {row['version']}, and "
+                    f"{installed} is installed. Delete these lines first."
+                )
+    return environments
 
 
 def lock(folder):
@@ -337,12 +373,14 @@ def main():
     ready = [fit for fit in fits if fit.python]
     for fit in skipped:
         if fit.key not in scores.rows:
-            scores.add(fit.key, {"reason": "not run"})
+            scores.add(fit.key, {"reason": NOT_RUN})
     for fit in ready:  # left out by an earlier run, without --python-kumo
-        if scores.rows.get(fit.key, {}).get("reason") == "not run":
+        if scores.reason(fit) == NOT_RUN:
             del scores.rows[fit.key]
-    check_setup(ready, scores)
-    (folder / "environment.json").write_text(json.dumps(environment(), indent=1) + "\n")
+    environments = check_setup(ready, scores)
+    path = folder / "environment.json"
+    known = json.loads(path.read_text()) if path.exists() else {}  # by a run of other models
+    path.write_text(json.dumps(known | machine() | environments, indent=1) + "\n")
 
     os.nice(19)  # every other program goes first
     try:

@@ -8,10 +8,13 @@ The model packages are imported inside the functions, because Kumo Tabular has i
 """
 
 import csv
+import hashlib
 import json
+import platform
 import sys
 from functools import partial
-from importlib.metadata import version
+from importlib.metadata import distributions
+from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
@@ -79,7 +82,11 @@ def fit_lightgbm(X, y, task):
 
 
 def shared_space(trial):
-    """Settings that XGBoost and LightGBM have in common, with the same names and ranges."""
+    """Settings that XGBoost and LightGBM have in common, with the same names and ranges.
+
+    The ranges are our choice, not those of a paper. They were fixed before any score of this
+    version, and they are the same for every dataset.
+    """
     return {
         "n_estimators": trial.suggest_int("n_estimators", 25, 800),
         "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.3, log=True),
@@ -130,6 +137,7 @@ class KumoModel:
         from sdm.models import KumoTabular
 
         torch.set_num_threads(1)
+        # The smallest of three sizes, to keep the CPU time low. The default is "large".
         self.model = KumoTabular(size="small", device="cpu")
         self.X = torch.as_tensor(X, dtype=torch.float32)
         y_type = torch.float32 if task == "regression" else torch.int64
@@ -190,6 +198,24 @@ def load_fold(name, fold):
     return X_train, y_train, X_test, y_test, task
 
 
+def installed():
+    """The Python version and the version of every package, for environment.json.
+
+    That of rampboost ends with a checksum of its code, which can change under one number.
+    """
+    packages = {package.name: package.version for package in distributions()}
+    if "rampboost" in packages:
+        folder = Path(find_spec("rampboost").origin).parent
+        code = b"".join(path.read_bytes() for path in sorted(folder.rglob("*.py")))
+        packages["rampboost"] += f"+{hashlib.sha256(code).hexdigest()[:8]}"
+    return {"python": platform.python_version(), "packages": dict(sorted(packages.items()))}
+
+
+def model_version(name):
+    """The version of the package that a model of MODELS comes from."""
+    return installed()["packages"][MODELS[name][1]]
+
+
 def report(**values):
     """One line on the standard output, which run.py reads."""
     print("result", json.dumps(values), flush=True)
@@ -197,9 +223,9 @@ def report(**values):
 
 def main():
     name, fold, model_name = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-    fit, package = MODELS[model_name]
+    fit, _ = MODELS[model_name]
     try:
-        report(version=version(package))
+        report(version=model_version(model_name))
         X_train, y_train, X_test, y_test, task = load_fold(name, fold)
         scores = evaluate(fit(X_train, y_train, task), X_test, y_test, task)
         report(**{key: round(float(value), 6) for key, value in scores.items()})
