@@ -30,6 +30,7 @@ def blas_threads(n):
         return
     with _lock:
         if _active_calls == 0:
+            _free_openblas()
             _limiter = _controller().limit(limits=int(n), user_api="blas")
         _active_calls += 1
     try:
@@ -39,7 +40,9 @@ def blas_threads(n):
         with _lock:
             _active_calls -= 1
             if _active_calls == 0:
+                _free_openblas()
                 _limiter.restore_original_limits()
+                _free_openblas()  # so that other libraries can set their own limit
                 _limiter = None
 
 
@@ -47,6 +50,18 @@ def blas_threads(n):
 def _controller():
     """Kept, because listing the loaded libraries is slow next to a small predict."""
     return ThreadpoolController()
+
+
+def _free_openblas():
+    """Forget which Python thread controls OpenBLAS, so that the next one to set a limit does.
+
+    Since version 3.8, threadpoolctl obeys the first Python thread that sets the limit and ignores
+    the others without a message, until that thread leaves a `with threadpool_limits()` block.
+    That does not fit overlapping calls, where one thread sets the limit and another restores it.
+    """
+    for library in _controller().lib_controllers:
+        if hasattr(library, "clear_controlling_thread"):
+            library.clear_controlling_thread(force=True)
 
 
 @contextmanager
