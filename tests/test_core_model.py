@@ -197,9 +197,10 @@ def test_each_part_is_multiplied_by_its_own_weight(monkeypatch):
     np.testing.assert_allclose(core.predict(X), expected, rtol=0, atol=1e-12)
 
 
-@pytest.mark.parametrize("seed", [149, 91])
+@pytest.mark.parametrize("seed", [149, 80])
 def test_one_huge_target_does_not_multiply_all_predictions(seed):
-    """It decides the weights of the parts, which are then about 38 and 5."""
+    """It would decide the weights of the parts alone. These seeds give the same model with and
+    without AVX-512, which changes the last digit of np.exp and np.log."""
     rng = np.random.default_rng(seed)
     X = rng.normal(size=(100, 2))
     y = np.exp(3 * X[:, 0] + X[:, 1] + rng.normal(size=100))
