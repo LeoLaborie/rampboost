@@ -632,22 +632,3 @@ def _klr_exact(Kt, y):
         if before - loss <= 1e-10 * (1.0 + abs(loss)):
             break
     return a
-
-
-def _lowest_point(x, values):
-    """Where a curve is lowest, from its ``values`` at the increasing points ``x``.
-
-    This is the lowest point of the parabola through the lowest value and its two neighbours. If the
-    lowest value is the first or the last one, it is its own place.
-    """
-    i = int(np.argmin(values))
-    if i == 0 or i == len(values) - 1:
-        return float(x[i])
-    left, middle, right = (float(point) for point in x[i - 1 : i + 2])
-    slope_left = (float(values[i]) - float(values[i - 1])) / (middle - left)
-    slope_right = (float(values[i + 1]) - float(values[i])) / (right - middle)
-    curvature = (slope_right - slope_left) / (right - left)
-    if not curvature > 0.0:
-        return middle
-    lowest = 0.5 * (left + middle) - slope_left / (2.0 * curvature)
-    return float(min(max(lowest, left), right))

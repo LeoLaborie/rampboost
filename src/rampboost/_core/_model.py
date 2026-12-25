@@ -35,9 +35,7 @@ from scipy.optimize import nnls
 from ._conclusions import (
     _centres,
     _dual_ridge_coef,
-    _dual_solve,
     _klr_exact,
-    _lowest_point,
     _plr,
     _press,
     _primal,
@@ -45,7 +43,6 @@ from ._conclusions import (
     _slope_gram,
     _slope_inputs,
     _tsk_design,
-    _tsk_exact,
     _tsk_pen,
     _z_stats,
 )
@@ -55,8 +52,6 @@ from ._config import (
     BIG_REG_ROWS,
     BIG_ROWS,
     COMPACT_TOL,
-    EXTRAP_MIN,
-    EXTRAP_REPS,
     GP_FOLD_ITER,
     GP_ITER,
     GP_NMAX,
@@ -89,7 +84,7 @@ from ._race import _cross_validate
 from ._refine import _refine_path, _refined_loss
 from ._rulebase import _compact, _compact_values
 from ._slopes import _SlopeSelector
-from ._training import _Choices, _Formulas, _Training
+from ._training import _Choices, _Training
 from ._validation import _folds, _heldout_loss, _oof_pipeline
 
 
@@ -330,102 +325,28 @@ class _RuleBooster:
 
     def _choose_formulas(self, training, choices):
         """Choose whether the rules get slopes, on which inputs, and their penalty. For a weak
-        classifier that gets slopes, this also chooses the threshold again."""
-        return _Formulas(
-            *_SlopeSelector(self).run(
-                training.memberships[choices.vocabulary],
-                training.X,
-                choices.ratio,
-                choices.refine_checks,
-                choices.extended,
-                choices.fold_ends,
-                choices.fold_rules,
-                training.folds,
-                training.row_curvature,
-                len(training.y),
-                choices.refine_steps,
-                training.y,
-            )
-        )
+        classifier that gets slopes, choose the threshold again."""
+        formulas = _SlopeSelector(training, choices, self.loo_allowed).run(choices)
+        if self.task == "binary" and self.weak_ and formulas.ratio is not None:
+            targets = [training.y[training.folds[fold][1]] for fold in formulas.outputs]
+            outputs = list(formulas.outputs.values())
+            self.threshold_ = _f1_threshold(np.concatenate(targets), np.concatenate(outputs))
+        return formulas
 
     def _keep_held_out(self, training, choices, formulas):
         """Regression: keep the held-out predictions of F, to compare and mix it with the other
         parts."""
         if self.task != "regression" or not (self.cfg.log_target or self.cfg.gp_on):
             return
+        if choices.extended and self.loo_allowed:
+            return  # no other part is tried
         folds = training.folds
-        if formulas.ratio is None or len(formulas.used_folds) < len(folds):
-            _, outputs = self._held_out(training, choices)
-            cuts = np.cumsum([len(held_out) for _, held_out in folds])[:-1]
-            self.oof_ = np.split(outputs, cuts)
+        if len(formulas.outputs) == len(folds):
+            self.oof_ = list(formulas.outputs.values())
             return
-        form = formulas.form
-        best = formulas.choices[form][0]
-        self.oof_ = []
-        for place, fold in enumerate(formulas.used_folds):
-            output = formulas.outputs[form][place][best]
-            rounded = place in formulas.approximate[form] or fold in formulas.dual_folds[form]
-            # These predictions are not used after longer paths with leave-one-out errors.
-            if rounded and not (choices.extended and self.loo_allowed):
-                exact = _tsk_exact(
-                    self.cfg,
-                    training.X,
-                    training.y,
-                    folds[fold],
-                    formulas.designs[fold],
-                    form,
-                    [best],
-                    choices.ratio,
-                    training.row_curvature,
-                )
-                output = exact[best][1]
-            self.oof_.append(np.array(output))
-
-    def _slope_curve(self, X, y, folds, fold_designs, form, losses, penalty_ratio, row_curvature):
-        """How much lower the penalty ratio of the slopes could be on all rows than in the folds.
-
-        The best ratio changes with the number of rows. ``losses`` are the held-out losses of each
-        ratio of ``slope_grid``, for models fitted on the n_fold training rows of the folds. Here,
-        models are fitted on random samples of n_fold * n_fold / n of these rows. The step between
-        the two best ratios is then expected again from n_fold rows to n rows.
-
-        Returns a factor for the chosen ratio, from ``EXTRAP_MIN`` to n_fold / n. The last value
-        gives the same penalty as in the folds.
-        """
-        n = len(y)
-        inputs, centred = form
-        grid = self.cfg.slope_grid
-        sample_losses = np.zeros(len(grid))
-        for fold, (train, held_out) in enumerate(folds):
-            M_train, M_held_out, zstats, rstats = fold_designs[fold]
-            size = int(max(min(round(len(train) * len(train) / float(n)), len(train)), 2))
-            Z_train = _slope_inputs(X[train], inputs, zstats, rstats)
-            Z_held_out = _slope_inputs(X[held_out], inputs, zstats, rstats)
-            for repeat in range(EXTRAP_REPS):
-                rng = np.random.default_rng([self.seed, 104729, fold, repeat])
-                sample = np.sort(rng.permutation(len(train))[:size])
-                M, Z = M_train[sample], Z_train[sample]
-                C = _centres(M, Z) if centred else None
-                penalty = penalty_ratio * size * row_curvature
-                products = M @ M.T / penalty
-                products_held_out = M_held_out @ M.T / penalty
-                slopes = _slope_gram(M, Z, M, Z, C)
-                slopes_held_out = _slope_gram(M_held_out, Z_held_out, M, Z, C)
-                for place, ratio in enumerate(grid):
-                    slope_penalty = ratio * size * row_curvature
-                    solved = _dual_solve(products + slopes / slope_penalty, y[train][sample], 0.0)
-                    if solved is None:
-                        sample_losses[place] = np.inf
-                        continue
-                    a, b = solved
-                    output = (products_held_out + slopes_held_out / slope_penalty) @ a + b
-                    sample_losses[place] += float(np.sum((y[held_out] - output) ** 2))
-        n_fold = float(np.mean([len(train) for train, _ in folds]))
-        if not (np.all(np.isfinite(sample_losses)) and np.all(np.isfinite(losses))):
-            return n_fold / n
-        log_grid = np.log(np.array(grid, dtype=np.float64))
-        step = _lowest_point(log_grid, losses) - _lowest_point(log_grid, sample_losses)
-        return float(min(max(math.exp(step), EXTRAP_MIN), n_fold / n))
+        _, outputs = self._held_out(training, choices)
+        cuts = np.cumsum([len(held_out) for _, held_out in folds])[:-1]
+        self.oof_ = np.split(outputs, cuts)
 
     # ---- The model, on all rows
 
@@ -534,7 +455,6 @@ class _RuleBooster:
         C = _centres(M, Z) if centred else None
         n_inputs = Z.shape[1]
         n_unknowns = 1 + n_rules + n_rules * n_inputs
-        penalty = penalty * formulas.weight_factor
         curvature = training.curvature(n)
         theta = None
         if self.task == "regression":
@@ -587,7 +507,7 @@ class _RuleBooster:
         """What to multiply the chosen penalty ratio of the slopes by, on all rows.
 
         It is 1, except after longer paths. Then, factors are tried from n_fold / n (the same
-        penalty as in the folds) down to the one that ``_slope_curve`` returned. The best one has
+        penalty as in the folds) down to ``formulas.lowest_factor``. The best one has
         the lowest leave-one-out error.
         """
         if not formulas.choose_again:

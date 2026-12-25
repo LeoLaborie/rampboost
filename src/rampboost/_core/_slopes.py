@@ -1,9 +1,42 @@
+"""Choose the linear formulas at the end of the rules, by cross-validation.
+
+With a linear formula, a rule k adds m_k(x) (w_k + v_k'z(x)) to the output instead of m_k(x) w_k
+(see ``_conclusions.py``). Three questions are answered here, for all rules together:
+
+- what are the inputs z(x)? A form is a pair: ``RAW``, ``RANK`` or ``BOTH`` (the columns, their
+  ranks, or both), and whether each rule first subtracts the mean of the inputs over its rows.
+  This makes 6 forms;
+- how large is the penalty on the slopes v? ``slope_grid`` lists 10 ratios, from weak to strong;
+- are the formulas worth it at all?
+
+The rules do not change: each fold keeps those that were found on its training rows, and only the
+weights and slopes are fitted. ``losses[form][place][choice]`` is the loss on the held-out rows of
+a fold. ``place`` is the place of the fold in the list of those that have rules. Choice 0 is the
+model without slopes, and choice c > 0 has the penalty ratio ``slope_grid[c - 1]``.
+
+    1. For each form (``pick_of``): keep the choices whose total loss is lower than that of choice 0
+       by more than a share ``SLOPE_TOL``, and whose loss is lower in a share ``SLOPE_WIN`` of the
+       folds or more. Find the lowest total. Take the strongest penalty whose total is at most a
+       share ``SLOPE_SE`` above it: the slopes are smaller, for about the same loss.
+    2. Between forms (``pick_among``): take the lowest total. A form can beat the plain columns,
+       ``PLAIN``, only if its loss is also lower in a share ``FORM_WIN`` of the folds or more.
+
+Three ways to do less work, with the same choice at the end:
+
+- a penalty that has lost to choice 0 in too many folds to be chosen is not fitted any more;
+- in classification, a form is dropped once it has lost to ``PLAIN`` in too many folds;
+- in regressions with many rows, the losses come from systems solved in float32, with a margin for
+  their error. A comparison that is closer than this margin raises ``_Unsure``: the losses are then
+  computed again in float64.
+"""
+
+import math
+from dataclasses import dataclass
+
 import numpy as np
 
 from ._conclusions import (
     _centres,
-    _dual_exact,
-    _dual_fast,
     _dual_solve,
     _klr,
     _plr,
@@ -17,15 +50,16 @@ from ._conclusions import (
     _z_stats,
 )
 from ._config import (
-    ALPHA_MULT,
     BIG_ROWS,
     CENTRES,
+    EXTRAP_MIN,
+    EXTRAP_REPS,
     FORM_WIN,
+    KLR_SLOW,
     KLR_TOL,
     PEN0,
     RAW,
     S4_PRIMAL,
-    S4_SLOW,
     S4_SLOW_BIG,
     S4_TOL,
     SLOPE_FORMS,
@@ -34,486 +68,420 @@ from ._config import (
     SLOPE_WIN,
     TRANSFER_MAX_N,
 )
-from ._labels import _cond_data, _cond_design, _cond_mu, _rule_matrix
-from ._linalg import _ridge_chol, _ridge_solve, _s4_err
-from ._loss import _bias0, _f1_threshold, _loss, _refit
+from ._labels import _moved_designs, _rule_matrix
+from ._linalg import _s4_err
+from ._loss import _bias0, _loss, _penalties, _refit
 from ._trackers import _Unsure
+from ._training import _Formulas
+
+PLAIN = (RAW, False)
+
+
+@dataclass
+class _RuleFold:
+    """A fold and its model without slopes."""
+
+    number: int  # its place in the list of all folds
+    train: np.ndarray  # rows
+    held_out: np.ndarray
+    # Memberships of the training rows and of the held-out rows, then ``_z_stats`` and
+    # ``_rank_stats`` of the training rows
+    design: tuple
+    theta: np.ndarray  # the intercept and the weights
+    loss: float  # on the held-out rows
 
 
 class _SlopeSelector:
-    """Chooses the form and the penalty of the linear conclusions."""
+    """The losses of all forms and penalties, and the choice between them."""
 
-    def __init__(self, model):
-        self.model = model
+    def __init__(self, training, choices, leave_one_out):
+        self.training = training
+        self.cfg = training.cfg
+        self.ratio = choices.ratio
+        regression = training.task == "regression"
+        self.after_leave_one_out = choices.extended and leave_one_out
+        # On few rows, a penalty chosen on the rows of a fold can be too strong for all rows. After
+        # paths grown with leave-one-out errors, it is chosen again there: see ``lowest_factor``.
+        few_rows = len(training.y) <= TRANSFER_MAX_N
+        self.choose_again = regression and self.after_leave_one_out and few_rows
+        self.fast = training.many_rows and not self.choose_again
+        self.forms = [(inputs, centred) for inputs in SLOPE_FORMS for centred in CENTRES]
+        self.folds = []
+        self.losses = {form: [] for form in self.forms}
+        self.outputs = {form: [] for form in self.forms}  # held-out outputs, or None
+        self.errors = {form: [] for form in self.forms}  # margins of the losses, 0 if exact
+        self.lost = {form: np.zeros(len(self.cfg.slope_grid)) for form in self.forms}
+        self.picks = {}  # form -> (its best choice, its losses, their margins)
 
-    def fit_form(self, fd, f, cen, s_lo, loose):
-        tr, va, Mtr, Mva, zs, rs, K, alpha, l0, f0, Bs, th_b = fd
-        n_tr = len(tr)
-        row, frow, erow = ([l0], [f0], [0.0])
-        if s_lo is None:
-            return (row + [np.inf] * self.nc_, frow + [None] * self.nc_, erow + [0.0] * self.nc_)
-        Ztr = _slope_inputs(self.X[tr], f, zs, rs)
-        Zva = _slope_inputs(self.X[va], f, zs, rs)
-        C = _centres(Mtr, Ztr) if cen else None
-        dd = Ztr.shape[1]
-        primal = 1 + K + K * dd <= S4_PRIMAL * n_tr
-        if primal:
-            Qtr = _tsk_design(Mtr, Ztr, C)
-            Qva = _tsk_design(Mva, Zva, C)
+    def run(self, choices):
+        """Compare all forms and penalties. Returns a ``_Formulas``."""
+        formulas = _Formulas(self.choose_again)
+        regression = self.training.task == "regression"
+        if not self.cfg.slope_grid or not (regression or self.cfg.binary_slopes):
+            return formulas
+        self.cfg.monitor.step("trying linear formulas")
+        self.folds = [
+            self.start_fold(number, choices)
+            for number, rules in enumerate(choices.fold_rules)
+            if rules
+        ]
+        if not self.folds:
+            return formulas
+        dropped = set()
+        if regression:
+            self.fit_regressions()
         else:
-            Str = _slope_gram(Mtr, Ztr, Mtr, Ztr, C)
-            Sva = _slope_gram(Mva, Zva, Mtr, Ztr, C)
-        for am in ALPHA_MULT:
-            res, ers = ({}, {})
-            a_w = Gw = None
-            if primal and loose and (am == 1.0):
-                a_w = np.concatenate([th_b, np.zeros(K * dd)])
-            if not primal and am not in Bs:
-                Bs[am] = (
-                    1.0 / PEN0 + Mtr @ Mtr.T / (alpha * am),
-                    1.0 / PEN0 + Mva @ Mtr.T / (alpha * am),
-                )
-            for s_i in range(self.n_s - 1, s_lo - 1, -1):
-                lam = self.model.cfg.slope_grid[s_i] * n_tr * self.h0
-                pen_s = _tsk_pen(K, dd, alpha * am, lam) if primal else None
-                if primal and loose:
-                    a_w, res[s_i], _, Gw = _plr_b(
-                        Qtr,
-                        self.y[tr],
-                        pen_s,
-                        a_w,
-                        Gw,
-                        Qva,
-                        self.y[va],
-                        S4_TOL if self.n >= BIG_ROWS else KLR_TOL,
-                        S4_SLOW_BIG if self.n >= BIG_ROWS else S4_SLOW,
-                    )
-                    ers[s_i] = 0.0
-                    continue
-                if primal:
-                    a_w = _plr(Qtr, self.y[tr], pen_s, a_w)
-                    res[s_i] = Qva @ a_w
-                    continue
-                Btr, Bva = Bs[am]
-                a_w = _klr(Btr + Str / lam, self.y[tr], a_w)
-                res[s_i] = (Bva + Sva / lam) @ a_w
-            for s_i in range(self.n_s):
-                fv = res.get(s_i)
-                row.append(
-                    _loss(self.model.cfg, self.y[va], fv)
-                    if fv is not None and np.all(np.isfinite(fv))
-                    else np.inf
-                )
-                frow.append(fv)
-                erow.append(ers.get(s_i, 0.0))
-        return (row, frow, erow)
+            dropped = self.fit_classifications()
+        for form in self.forms:
+            if form not in dropped:
+                choice = self.sure_pick(form)
+                if choice > 0:
+                    self.picks[form] = (choice, *self.tables(form))
+        form = self.sure_among(self.forms, PLAIN)
+        if form is None:
+            return formulas
+        choice = self.picks[form][0]
+        formulas.form = form
+        formulas.ratio = float(self.cfg.slope_grid[choice - 1])
+        if self.choose_again and len(self.folds) == len(self.training.folds):
+            formulas.lowest_factor = self.lowest_factor(form)
+        if not self.after_leave_one_out:
+            formulas.outputs = self.exact_outputs(form, choice)
+        return formulas
 
-    def exact(self, key):
-        for j_ in sorted(self.appr[key]) if self.reg_fast else ():
-            row = self.per_fold[key][j_]
-            cols = [j for j in range(1, len(row)) if np.isfinite(row[j])]
-            res = (_dual_exact if self.fidx[j_] in self.dual_folds[key] else _tsk_exact)(
-                self.model.cfg,
-                self.X,
-                self.y,
-                self.folds[self.fidx[j_]],
-                self.tsk_designs[self.fidx[j_]],
-                key,
-                cols,
-                self.alpha_ratio,
-                self.h0,
-            )
-            for j in cols:
-                row[j], self.fstore[key][j_][j] = res[j]
-            self.per_err[key][j_] = [0.0] * len(row)
-            self.appr[key].discard(j_)
-        for j_, fd in enumerate(self.bfold):
-            if self.per_err[key][j_][1:] and max(self.per_err[key][j_][1:]) > 0.0:
-                r_ = self.fit_form(fd, *key, self.s_los[j_, key], False)
-                self.per_fold[key][j_], self.fstore[key][j_], self.per_err[key][j_] = r_
+    # ---- The losses
 
-    def pick_of(self, Lf, Ef=None):
-        tot = Lf.sum(axis=0)
-        sure = Ef is not None
-        et = np.zeros_like(tot) if Ef is None else Ef.sum(axis=0)
-        ta = tot[0] * (1.0 - SLOPE_TOL)
-        okA = tot < ta
-        okB = np.mean(Lf < Lf[:, :1], axis=0) >= SLOPE_WIN
-        if sure and np.any((np.abs(tot - ta) <= et)[1:] & okB[1:]):
-            raise _Unsure
-        best_c, best_t = (0, float(tot[0]))
-        for c_ in range(1, Lf.shape[1]):
-            wins = float(np.mean(Lf[:, c_] < Lf[:, 0]))
-            if np.isfinite(tot[c_]) and okA[c_] and (wins >= SLOPE_WIN) and (tot[c_] < best_t):
-                best_c, best_t = (c_, float(tot[c_]))
-        if best_c > 0:
-            cand = [
-                c_
-                for c_ in range(1, Lf.shape[1])
-                if okA[c_] and c_ != best_c and (np.mean(Lf[:, c_] < Lf[:, 0]) >= SLOPE_WIN)
-            ]
-            if sure and any(abs(tot[c_] - best_t) <= et[c_] + et[best_c] for c_ in cand):
-                raise _Unsure
-            a_i, s_i = divmod(best_c - 1, self.n_s)
-            for s2 in range(self.n_s - 1, s_i, -1):
-                c_ = 1 + a_i * self.n_s + s2
-                wins = float(np.mean(Lf[:, c_] < Lf[:, 0]))
-                if np.isfinite(tot[c_]) and okA[c_] and (wins >= SLOPE_WIN):
-                    if (
-                        sure
-                        and abs(tot[c_] - best_t * (1.0 + SLOPE_SE)) <= et[c_] + 2.0 * et[best_c]
-                    ):
-                        raise _Unsure
-                    if tot[c_] <= best_t * (1.0 + SLOPE_SE):
-                        best_c = c_
-                        break
-        return (best_c, tot)
+    def penalty(self, ratio, n_rows):
+        """The penalty for a ratio and a number of training rows."""
+        return ratio * n_rows * self.training.row_curvature
 
-    def sure_pick(self, key):
-        Lf = np.array(self.per_fold[key])
-        if not self.bfold and (not self.reg_fast):
-            return self.pick_of(Lf)
-        try:
-            return self.pick_of(Lf, np.array(self.per_err[key]))
-        except _Unsure:
-            self.exact(key)
-            return self.pick_of(np.array(self.per_fold[key]))
+    def start_fold(self, number, choices):
+        """The memberships of a fold, and its model without slopes."""
+        training, y = self.training, self.training.y
+        train, held_out = training.folds[number]
+        rules, ends = choices.fold_rules[number], choices.fold_ends[number]
+        if choices.refine_steps > 0 and ends is not None:
+            layout, ends_after = ends
+            a, b = ends_after[choices.refine_checks.index(choices.refine_steps)]
+            designs = _moved_designs(training.X, layout, a, b, train, held_out)
+            M, M_held_out = (Q[:, 1:] for Q in designs)
+        else:
+            memberships = _rule_matrix(training.memberships[choices.vocabulary], rules)
+            M, M_held_out = memberships[train], memberships[held_out]
+        Q, Q_held_out = (np.column_stack([np.ones(len(part)), part]) for part in (M, M_held_out))
+        penalties = _penalties(Q.shape[1], self.penalty(self.ratio, len(train)))
+        start = np.zeros(Q.shape[1])
+        start[0] = _bias0(self.cfg, y[train])
+        theta = _refit(self.cfg, Q, y[train], penalties, start)
+        loss = _loss(self.cfg, y[held_out], Q_held_out @ theta)
+        X_train = training.X[train]
+        design = (M, M_held_out, _z_stats(X_train), _rank_stats(X_train))
+        return _RuleFold(number, train, held_out, design, theta, loss)
 
-    def pick_among(self, cands, base, sure=False):
-        chosen, ref, best_tot, eb = (None, None, np.inf, 0.0)
-        if base in self.picks:
-            ref = self.picks[base][1][:, self.picks[base][0]]
-            er = self.picks[base][2][:, self.picks[base][0]]
-            chosen, best_tot, eb = (base, float(ref.sum()), float(er.sum()))
-        for f in cands:
-            if f == base or f not in self.picks:
-                continue
-            c_f, L_f, E_f = self.picks[f]
-            lf, ef = (L_f[:, c_f], E_f[:, c_f])
-            if ref is not None:
-                m_ = ef + er
-                if (
-                    sure
-                    and np.any(np.abs(lf - ref) <= m_)
-                    and (np.mean(lf < ref - m_) < FORM_WIN <= np.mean(lf <= ref + m_))
+    def can_win(self, form):
+        """Which penalties of a form can still beat choice 0 in enough folds."""
+        return (len(self.folds) - self.lost[form]) / len(self.folds) >= SLOPE_WIN
+
+    def record(self, form, fold, results, rounded=False):
+        """Write what was fitted in a fold: ``results[choice]`` is (loss, held-out outputs)."""
+        n_choices = 1 + len(self.cfg.slope_grid)
+        losses, errors = np.full(n_choices, np.inf), np.zeros(n_choices)
+        losses[0] = fold.loss
+        outputs = [None] * n_choices
+        for choice, (loss, output) in results.items():
+            if np.isfinite(loss):
+                losses[choice], outputs[choice] = loss, output
+                errors[choice] = _s4_err(loss, output) if rounded else 0.0
+        self.losses[form].append(losses)
+        self.outputs[form].append(outputs)
+        self.errors[form].append(errors)
+        self.lost[form] += ~(losses[1:] < losses[0])
+
+    def fit_regressions(self):
+        """All forms in one fold, then in the next one."""
+        n_folds = len(self.training.folds)
+        for fold in self.folds:
+            self.cfg.monitor.step(f"linear formulas: fold {fold.number + 1} of {n_folds}")
+            for form in self.forms:
+                # ``lowest_factor`` needs the losses of all penalties.
+                useful = self.choose_again | self.can_win(form)
+                choices = (1 + np.flatnonzero(useful)).tolist()
+                rounded = self.fast
+                results = self.fit_regression(fold, form, choices, fast=rounded)
+                if rounded and any(
+                    not abs(loss - fold.loss) > _s4_err(loss, output)
+                    for loss, output in results.values()
                 ):
-                    raise _Unsure
-                if float(np.mean(lf < ref)) < FORM_WIN:
-                    continue
-            if sure and abs(float(lf.sum()) - best_tot) <= float(ef.sum()) + eb:
+                    # Too close to choice 0 to say which one is better
+                    rounded = False
+                    results = self.fit_regression(fold, form, choices)
+                self.record(form, fold, results, rounded)
+
+    def fit_regression(self, fold, form, choices, fast=False):
+        """``{choice: (loss, held-out outputs)}``. With ``fast``, in float32 and then corrected."""
+        training = self.training
+        rows = (fold.train, fold.held_out)
+        ratios = (self.ratio, training.row_curvature)
+        arguments = (self.cfg, training.X, training.y, rows, fold.design, form, choices, *ratios)
+        return _tsk_exact(*arguments, fast) if choices else {}
+
+    def fit_classifications(self):
+        """All folds with one form, then with the next one. Returns the forms that were dropped.
+
+        A form is dropped when each of its penalties has a higher loss than the choice of ``PLAIN``
+        in so many folds that ``pick_among`` cannot take it.
+        """
+        dropped = set()
+        reference = None
+        n_folds = len(self.folds)
+        for number, form in enumerate(self.forms):
+            self.cfg.monitor.step(f"linear formulas: form {number + 1} of {len(self.forms)}")
+            lost = np.zeros(len(self.cfg.slope_grid))
+            for place, fold in enumerate(self.folds):
+                useful = np.flatnonzero(self.can_win(form))
+                results = self.fit_classification(fold, form, useful[0]) if useful.size else {}
+                if any(loss == fold.loss for loss, _ in results.values()):
+                    # The slopes change nothing here. This happens if the only rule is about missing
+                    # values, because their inputs are 0. The two losses should then differ by
+                    # rounding only, so both fits need the same precision.
+                    results = self.fit_classification(fold, form, useful[0], from_zero=True)
+                self.record(form, fold, results)
+                if reference is not None:
+                    lost += self.losses[form][place][1:] > reference[place]
+                    if np.all((n_folds - lost) / n_folds < FORM_WIN):
+                        dropped.add(form)
+                        break
+            if form == PLAIN:
+                choice = self.sure_pick(form)
+                if choice > 0:
+                    reference = [losses[choice] for losses in self.losses[form]]
+        return dropped
+
+    def fit_classification(self, fold, form, weakest, from_zero=False):
+        """``{choice: (loss, held-out outputs)}``, for the penalties from place ``weakest`` on.
+
+        The strongest penalty comes first, because its solution is the closest to the model without
+        slopes. Each solution is the first guess for the next penalty. ``from_zero`` starts from
+        weights of 0 instead, and computes Hessians in float64. The limit between a fit by
+        columns and by rows is higher than for a single fit (``S4_PRIMAL``, not ``PRIMAL_RATIO``),
+        because the products Q'HQ also serve for the next penalties.
+        """
+        X, y, grid = self.training.X, self.training.y, self.cfg.slope_grid
+        y_train, y_held_out = y[fold.train], y[fold.held_out]
+        M, M_held_out, zstats, rstats = fold.design
+        inputs, centred = form
+        Z = _slope_inputs(X[fold.train], inputs, zstats, rstats)
+        Z_held_out = _slope_inputs(X[fold.held_out], inputs, zstats, rstats)
+        C = _centres(M, Z) if centred else None
+        (n, n_rules), n_inputs = M.shape, Z.shape[1]
+        alpha = self.penalty(self.ratio, n)
+        penalties = [(place + 1, self.penalty(ratio, n)) for place, ratio in enumerate(grid)]
+        penalties = penalties[weakest:][::-1]
+        results = {}
+        if 1 + n_rules + n_rules * n_inputs <= S4_PRIMAL * n:
+            Q, Q_held_out = _tsk_design(M, Z, C), _tsk_design(M_held_out, Z_held_out, C)
+            many_rows = len(y) >= BIG_ROWS
+            limits = (S4_TOL, S4_SLOW_BIG) if many_rows else (KLR_TOL, KLR_SLOW)
+            theta = None if from_zero else np.append(fold.theta, np.zeros(n_rules * n_inputs))
+            products = None
+            for choice, lam in penalties:
+                pen = _tsk_pen(n_rules, n_inputs, alpha, lam)
+                if from_zero:
+                    theta = _plr(Q, y_train, pen, theta)
+                    output = Q_held_out @ theta
+                    loss = _loss(self.cfg, y_held_out, output)
+                else:
+                    theta, output, loss, products = _plr_b(
+                        Q, y_train, pen, theta, products, Q_held_out, y_held_out, *limits
+                    )
+                results[choice] = (loss, output)
+            return results
+        # By rows. G and G_held_out are the products of the last section of ``_conclusions.py``.
+        weights = 1.0 / PEN0 + M @ M.T / alpha
+        weights_held_out = 1.0 / PEN0 + M_held_out @ M.T / alpha
+        slopes = _slope_gram(M, Z, M, Z, C)
+        slopes_held_out = _slope_gram(M_held_out, Z_held_out, M, Z, C)
+        a = None
+        for choice, lam in penalties:
+            a = _klr(weights + slopes / lam, y_train, a)
+            output = (weights_held_out + slopes_held_out / lam) @ a
+            results[choice] = (_loss(self.cfg, y_held_out, output), output)
+        return results
+
+    def compute_again(self, form):
+        """Replace the rounded losses of a form by exact ones."""
+        for place, fold in enumerate(self.folds):
+            rounded = np.flatnonzero(self.errors[form][place]).tolist()
+            results = self.fit_regression(fold, form, rounded)
+            for choice, (loss, output) in results.items():
+                self.losses[form][place][choice] = loss
+                self.outputs[form][place][choice] = output
+                self.errors[form][place][choice] = 0.0
+
+    def exact_outputs(self, form, choice):
+        """The held-out outputs of one choice, for each fold that has rules."""
+        outputs = {}
+        for place, fold in enumerate(self.folds):
+            output = self.outputs[form][place][choice]
+            if self.errors[form][place][choice] > 0.0:
+                _, output = self.fit_regression(fold, form, [choice])[choice]
+            outputs[fold.number] = output
+        return outputs
+
+    # ---- The choice
+
+    def tables(self, form):
+        """The losses of a form and their margins, folds x choices."""
+        return np.array(self.losses[form]), np.array(self.errors[form])
+
+    def pick_of(self, losses, errors=None):
+        """Choose a penalty for one form (step 1 above). Returns a choice, 0 for no slopes.
+
+        With ``errors``, raises ``_Unsure`` if a comparison is closer than the margins.
+        """
+        sure = errors is not None
+        total = losses.sum(axis=0)
+        margin = errors.sum(axis=0) if sure else np.zeros(len(total))
+        bar = total[0] * (1.0 - SLOPE_TOL)
+        wins = np.mean(losses < losses[:, :1], axis=0) >= SLOPE_WIN
+        wins[0] = False
+        if sure and np.any(wins & (np.abs(total - bar) <= margin)):
+            raise _Unsure
+        good = np.flatnonzero(wins & (total < bar))
+        if good.size == 0:
+            return 0
+        best = good[np.argmin(total[good])]
+        others = good[good != best]
+        if sure and np.any(np.abs(total[others] - total[best]) <= margin[others] + margin[best]):
+            raise _Unsure
+        # The place of a choice grows with its penalty.
+        bar = total[best] * (1.0 + SLOPE_SE)
+        for choice in others[others > best][::-1]:
+            if sure and abs(total[choice] - bar) <= margin[choice] + 2.0 * margin[best]:
                 raise _Unsure
-            if float(lf.sum()) < best_tot:
-                chosen, best_tot, eb = (f, float(lf.sum()), float(ef.sum()))
+            if total[choice] <= bar:
+                return int(choice)
+        return int(best)
+
+    def sure_pick(self, form):
+        """``pick_of``, on exact losses if the rounded ones do not decide."""
+        losses, errors = self.tables(form)
+        if not self.fast:
+            return self.pick_of(losses)
+        try:
+            return self.pick_of(losses, errors)
+        except _Unsure:
+            self.compute_again(form)
+            return self.pick_of(self.tables(form)[0])
+
+    def pick_among(self, forms, base, sure=False):
+        """Choose a form (step 2 above) among ``self.picks``, starting from ``base``. None if no
+        form has a pick. With ``sure``, raises ``_Unsure`` like ``pick_of``."""
+        chosen, lowest, margin = None, np.inf, 0.0
+        if base in self.picks:
+            choice, losses, errors = self.picks[base]
+            reference, reference_error = losses[:, choice], errors[:, choice]
+            chosen, lowest, margin = base, float(reference.sum()), float(reference_error.sum())
+        for form in forms:
+            if form == base or form not in self.picks:
+                continue
+            choice, losses, errors = self.picks[form]
+            loss, error = losses[:, choice], errors[:, choice]
+            if base in self.picks:
+                both = error + reference_error
+                surely = np.mean(loss < reference - both) >= FORM_WIN
+                perhaps = np.mean(loss <= reference + both) >= FORM_WIN
+                if sure and perhaps and not surely:
+                    raise _Unsure
+                if np.mean(loss < reference) < FORM_WIN:
+                    continue
+            total = float(loss.sum())
+            if sure and abs(total - lowest) <= float(error.sum()) + margin:
+                raise _Unsure
+            if total < lowest:
+                chosen, lowest, margin = form, total, float(error.sum())
         return chosen
 
-    def sure_among(self, cands, base):
+    def sure_among(self, forms, base):
+        """``pick_among``, on exact losses if the rounded ones do not decide."""
+        if not self.fast:
+            return self.pick_among(forms, base)
         try:
-            return self.pick_among(cands, base, bool(self.bfold) or self.reg_fast)
+            return self.pick_among(forms, base, True)
         except _Unsure:
-            for f in list(self.picks):
-                self.exact(f)
-                b_, _ = self.pick_of(np.array(self.per_fold[f]))
-                self.picks[f] = (
-                    b_,
-                    np.array(self.per_fold[f]),
-                    np.zeros(np.shape(self.per_fold[f])),
-                )
-            for f in [f for f in self.picks if self.picks[f][0] == 0]:
-                del self.picks[f]
-            return self.pick_among(cands, base)
+            picks, self.picks = self.picks, {}
+            for form in picks:
+                self.compute_again(form)
+                losses, errors = self.tables(form)
+                choice = self.pick_of(losses)
+                if choice > 0:
+                    self.picks[form] = (choice, losses, errors)
+            return self.pick_among(forms, base)
 
-    def run(
-        self, P, X, alpha_ratio, checks, extended, fold_ab, fold_rules, folds, h0, n, refine_iter, y
-    ):
-        self.X = X
-        self.alpha_ratio = alpha_ratio
-        self.folds = folds
-        self.h0 = h0
-        self.n = n
-        self.y = y
-        self.appr = None
-        self.picks = None
-        slope_ratio = None
-        slope_form = (RAW, False)
-        alpha_mult = 1.0
-        self.fstore = {}
-        ystore = []
-        self.fidx = []
-        keep_designs = bool(
-            extended
-            and self.model.task == "regression"
-            and self.model.loo_allowed
-            and (self.n <= TRANSFER_MAX_N)
-        )
-        fold_M = {}
-        self.tsk_designs = {}
-        self.dual_folds = {}
-        slope_lo = 1.0
-        if len(self.model.cfg.slope_grid) > 0 and (
-            self.model.task == "regression" or self.model.cfg.binary_slopes
-        ):
-            monitor = self.model.cfg.monitor
-            monitor.step("trying linear formulas")
-            ci_ref = checks.index(refine_iter) if refine_iter in checks else 0
-            self.n_s = len(self.model.cfg.slope_grid)
-            keys = [(f, cen) for f in SLOPE_FORMS for cen in CENTRES]
-            self.per_fold = {key: [] for key in keys}
-            self.fstore = {key: [] for key in keys}
-            self.dual_folds = {key: set() for key in keys}
-            n_rows = max(1, sum(1 for r_ in fold_rules if r_))
-            lost_b = {key: np.zeros(self.n_s * len(ALPHA_MULT)) for key in keys}
-            shut = {key: np.zeros(self.n_s * len(ALPHA_MULT)) for key in keys}
-            bar_r = np.inf if keep_designs else n_rows * (1.0 - SLOPE_WIN) + 1e-09
-            self.bfold = []
-            self.reg_fast = bool(self.model.big_reg_ and (not keep_designs))
-            self.appr = {key: set() for key in keys}
-            for fi, (tr, va) in enumerate(self.folds):
-                rules_f = fold_rules[fi]
-                if not rules_f:
-                    continue
-                if refine_iter > 0 and fold_ab[fi] is not None:
-                    lay, ab = fold_ab[fi]
-                    a, b = ab[ci_ref]
-                    Xc, obs = _cond_data(self.X[tr], lay["var"])
-                    mu, fill = _cond_mu(Xc, obs, lay["kind"], a, b)
-                    Mtr = _cond_design(mu, lay["slot"])[0][:, 1:]
-                    Xv, ov = _cond_data(self.X[va], lay["var"])
-                    mv, _ = _cond_mu(Xv, ov, lay["kind"], a, b, fill=fill)
-                    Mva = _cond_design(mv, lay["slot"])[0][:, 1:]
-                else:
-                    R = _rule_matrix(P, rules_f)
-                    Mtr, Mva = (R[tr], R[va])
-                zs = _z_stats(self.X[tr])
-                rs = _rank_stats(self.X[tr])
-                K = Mtr.shape[1]
-                alpha = self.alpha_ratio * len(tr) * self.h0
-                if keep_designs:
-                    fold_M[fi] = (Mtr, Mva, zs, rs)
-                l0 = None
-                if self.model.task == "binary":
-                    ystore.append(self.y[va])
-                    k0 = K + 1
-                    pen0 = np.full(k0, alpha)
-                    pen0[0] = PEN0
-                    Qtr0 = np.column_stack([np.ones(len(tr)), Mtr])
-                    Qva0 = np.column_stack([np.ones(len(va)), Mva])
-                    th00 = np.zeros(k0)
-                    th00[0] = _bias0(self.model.cfg, self.y[tr])
-                    th_b = _refit(self.model.cfg, Qtr0, self.y[tr], pen0, th00)
-                    f0 = Qva0 @ th_b
-                    l0 = _loss(self.model.cfg, self.y[va], f0)
-                    self.bfold.append((tr, va, Mtr, Mva, zs, rs, K, alpha, l0, f0, {}, th_b))
-                    continue
-                monitor.step(f"linear formulas: fold {fi + 1} of {len(self.folds)}")
-                self.tsk_designs[fi] = (Mtr, Mva, zs, rs)
-                n_tr = len(tr)
-                MM = MMv = None
-                for f, cen in keys:
-                    Ztr = _slope_inputs(self.X[tr], f, zs, rs)
-                    Zva = _slope_inputs(self.X[va], f, zs, rs)
-                    C = _centres(Mtr, Ztr) if cen else None
-                    dd = Ztr.shape[1]
-                    row = None
-                    if 1 + K + K * dd > n_tr:
-                        if MM is None:
-                            MM = Mtr @ Mtr.T
-                            MMv = Mva @ Mtr.T
-                        if l0 is None:
-                            k0 = K + 1
-                            pen0 = np.full(k0, alpha)
-                            pen0[0] = PEN0
-                            Q0 = np.column_stack([np.ones(n_tr), Mtr])
-                            th0 = _ridge_solve(Q0.T @ Q0, Q0.T @ self.y[tr], pen0)
-                            f0 = np.column_stack([np.ones(len(va)), Mva]) @ th0
-                            l0 = _loss(self.model.cfg, self.y[va], f0)
-                        S = _slope_gram(Mtr, Ztr, Mtr, Ztr, C, MM)
-                        Sv = _slope_gram(Mva, Zva, Mtr, Ztr, C, MMv)
-                        for fast in (True, False) if self.reg_fast else (False,):
-                            row, frow, rough = ([l0], [f0], False)
-                            for a_i, am in enumerate(ALPHA_MULT):
-                                A0 = MM / (alpha * am)
-                                A0v = MMv / (alpha * am)
-                                for s_i, lr in enumerate(self.model.cfg.slope_grid):
-                                    if not shut[f, cen][a_i * self.n_s + s_i] < bar_r:
-                                        row.append(np.inf)
-                                        frow.append(None)
-                                        continue
-                                    lam = lr * n_tr * self.h0
-                                    fv = (
-                                        _dual_fast(A0 + S / lam, self.y[tr], A0v + Sv / lam, PEN0)
-                                        if fast
-                                        else None
-                                    )
-                                    rough = rough or fv is not None
-                                    if fv is None:
-                                        solved = _dual_solve(A0 + S / lam, self.y[tr], PEN0)
-                                        if solved is not None:
-                                            fv = (A0v + Sv / lam) @ solved[0] + solved[1]
-                                    if fv is None or not np.all(np.isfinite(fv)):
-                                        row = None
-                                        break
-                                    row.append(_loss(self.model.cfg, self.y[va], fv))
-                                    frow.append(fv)
-                                if row is None:
-                                    break
-                            if row is None or not (
-                                rough
-                                and any(
-                                    (
-                                        r_ != np.inf and (not abs(r_ - l0) > _s4_err(r_, v_))
-                                        for r_, v_ in zip(row[1:], frow[1:])
-                                    )
-                                )
-                            ):
-                                break
-                        if row is not None:
-                            self.dual_folds[f, cen].add(fi)
-                            if rough:
-                                self.appr[f, cen].add(len(self.per_fold[f, cen]))
-                    if row is None:
-                        Qtr = _tsk_design(Mtr, Ztr, C)
-                        Qva = _tsk_design(Mva, Zva, C)
-                        G = Qtr.T @ Qtr
-                        c = Qtr.T @ self.y[tr]
-                        if l0 is None:
-                            k0 = K + 1
-                            pen0 = np.full(k0, alpha)
-                            pen0[0] = PEN0
-                            th0 = _ridge_solve(G[:k0, :k0], c[:k0], pen0)
-                            f0 = Qva[:, :k0] @ th0
-                            l0 = _loss(self.model.cfg, self.y[va], f0)
-                        for fast in (True, False) if self.reg_fast else (False,):
-                            row, frow, rough = ([l0], [f0], False)
-                            for a_i, am in enumerate(ALPHA_MULT):
-                                for s_i, lr in enumerate(self.model.cfg.slope_grid):
-                                    if not shut[f, cen][a_i * self.n_s + s_i] < bar_r:
-                                        row.append(np.inf)
-                                        frow.append(None)
-                                        continue
-                                    pen_s = _tsk_pen(K, dd, alpha * am, lr * len(tr) * self.h0)
-                                    th = _ridge_chol(G, c, pen_s) if fast else None
-                                    rough = rough or th is not None
-                                    if th is None:
-                                        th = _ridge_solve(G, c, pen_s)
-                                    fv = Qva @ th
-                                    row.append(_loss(self.model.cfg, self.y[va], fv))
-                                    frow.append(fv)
-                            if not (
-                                rough
-                                and any(
-                                    (
-                                        r_ != np.inf and (not abs(r_ - l0) > _s4_err(r_, v_))
-                                        for r_, v_ in zip(row[1:], frow[1:])
-                                    )
-                                )
-                            ):
-                                break
-                        if rough:
-                            self.appr[f, cen].add(len(self.per_fold[f, cen]))
-                    shut[f, cen] += np.array([not r_ < row[0] for r_ in row[1:]])
-                    self.per_fold[f, cen].append(row)
-                    self.fstore[f, cen].append(frow)
-                self.fidx.append(fi)
-            self.per_err = {key: [] for key in keys}
-            self.s_los = {}
-            self.nc_ = self.n_s * len(ALPHA_MULT)
-            if self.reg_fast:
-                for key in keys:
-                    self.per_err[key] = [
-                        [
-                            _s4_err(r_, self.fstore[key][j_][j])
-                            if j_ in self.appr[key] and j > 0 and np.isfinite(r_)
-                            else 0.0
-                            for j, r_ in enumerate(row)
-                        ]
-                        for j_, row in enumerate(self.per_fold[key])
-                    ]
-            gone = set()
-            if self.bfold:
-                ref = None
-                for form, key in enumerate(keys, 1):
-                    monitor.step(f"linear formulas: form {form} of {len(keys)}")
-                    lost_r = 0.0
-                    for j_, fd in enumerate(self.bfold):
-                        open_ = (n_rows - lost_b[key]) / n_rows >= SLOPE_WIN
-                        s_lo = (
-                            int(np.flatnonzero(open_.reshape(-1, self.n_s).any(axis=0))[0])
-                            if open_.any()
-                            else None
-                        )
-                        self.s_los[j_, key] = s_lo
-                        row, frow, erow = self.fit_form(fd, *key, s_lo, True)
-                        if s_lo is not None:
-                            if np.any(np.abs(np.array(row[1:]) - row[0]) <= np.array(erow[1:])):
-                                row, frow, erow = self.fit_form(fd, *key, s_lo, False)
-                            lost_b[key] += np.array([not r_ < row[0] for r_ in row[1:]])
-                        self.per_fold[key].append(row)
-                        self.fstore[key].append(frow)
-                        self.per_err[key].append(erow)
-                        if ref is not None:
-                            d_ = np.array(row[1:]) - ref[0][j_]
-                            lost_r = lost_r + (d_ > np.array(erow[1:]) + ref[1][j_])
-                            if np.all((n_rows - lost_r) / n_rows < FORM_WIN):
-                                gone.add(key)
-                                break
-                    if key == keys[0] and keys[0] == (RAW, False):
-                        c_b, _ = self.sure_pick(key)
-                        if c_b > 0:
-                            ref = (
-                                np.array(self.per_fold[key])[:, c_b],
-                                np.array(self.per_err[key])[:, c_b],
-                            )
-            self.picks = {}
-            for f in keys:
-                if not self.per_fold[f] or f in gone:
-                    continue
-                best_c, tot = self.sure_pick(f)
-                if best_c > 0:
-                    self.picks[f] = (
-                        best_c,
-                        np.array(self.per_fold[f]),
-                        np.array(self.per_err[f])
-                        if self.bfold or self.reg_fast
-                        else np.zeros(np.shape(self.per_fold[f])),
-                    )
-            chosen = self.sure_among(keys, (RAW, False))
-            if chosen is not None:
-                if self.model.task == "binary" and self.model.weak_ and self.bfold:
-                    self.exact(chosen)
-                c_f = self.picks[chosen][0]
-                a_i, s_i = divmod(c_f - 1, self.n_s)
-                slope_ratio = float(self.model.cfg.slope_grid[s_i])
-                alpha_mult = float(ALPHA_MULT[a_i])
-                slope_form = chosen
-                if self.model.task == "binary" and self.model.weak_ and self.fstore.get(chosen):
-                    fo = np.concatenate([fr[c_f] for fr in self.fstore[chosen]])
-                    self.model.threshold_ = _f1_threshold(np.concatenate(ystore), fo)
-        if keep_designs and slope_ratio is not None and (len(fold_M) == len(self.folds)):
-            a_i = int(ALPHA_MULT.index(alpha_mult)) if alpha_mult in ALPHA_MULT else 0
-            self.n_s = len(self.model.cfg.slope_grid)
-            tot1 = self.picks[slope_form][1][:, 1 + a_i * self.n_s : 1 + (a_i + 1) * self.n_s].sum(
-                axis=0
-            )
-            slope_lo = self.model._slope_curve(
-                self.X,
-                self.y,
-                self.folds,
-                fold_M,
-                slope_form,
-                tot1,
-                self.alpha_ratio * alpha_mult,
-                self.h0,
-            )
-        return (
-            alpha_mult,
-            self.appr,
-            self.dual_folds,
-            self.fidx,
-            self.fstore,
-            keep_designs,
-            self.picks,
-            slope_form,
-            slope_lo,
-            slope_ratio,
-            self.tsk_designs,
-        )
+    # ---- From the rows of a fold to all rows
+
+    def lowest_factor(self, form):
+        """How much lower the penalty ratio of the slopes could be on all rows than in the folds.
+
+        The best ratio changes with the number of rows. ``self.losses`` tells which one is best for
+        models fitted on the n_fold training rows of a fold. Here, models are fitted on random
+        samples of n_fold * n_fold / n of these rows. The step between the two best ratios is then
+        expected again from n_fold rows to n rows.
+
+        Returns a factor for the chosen ratio, from ``EXTRAP_MIN`` to n_fold / n. The last value
+        gives the same penalty as in the folds.
+        """
+        training, grid = self.training, self.cfg.slope_grid
+        X, y, n = training.X, training.y, len(training.y)
+        losses = np.sum(self.losses[form], axis=0)[1:]
+        sample_losses = np.zeros(len(grid))
+        inputs, centred = form
+        for fold in self.folds:
+            train, held_out = fold.train, fold.held_out
+            M_train, M_held_out, zstats, rstats = fold.design
+            Z_train = _slope_inputs(X[train], inputs, zstats, rstats)
+            Z_held_out = _slope_inputs(X[held_out], inputs, zstats, rstats)
+            size = int(max(min(round(len(train) * len(train) / float(n)), len(train)), 2))
+            for repeat in range(EXTRAP_REPS):
+                rng = np.random.default_rng([self.cfg.seed, 104729, fold.number, repeat])
+                sample = np.sort(rng.permutation(len(train))[:size])
+                M, Z = M_train[sample], Z_train[sample]
+                C = _centres(M, Z) if centred else None
+                alpha = self.penalty(self.ratio, size)
+                weights, weights_held_out = M @ M.T / alpha, M_held_out @ M.T / alpha
+                slopes = _slope_gram(M, Z, M, Z, C)
+                slopes_held_out = _slope_gram(M_held_out, Z_held_out, M, Z, C)
+                for place, ratio in enumerate(grid):
+                    lam = self.penalty(ratio, size)
+                    solved = _dual_solve(weights + slopes / lam, y[train][sample], 0.0)
+                    if solved is None:
+                        sample_losses[place] = np.inf
+                        continue
+                    a, b = solved
+                    output = (weights_held_out + slopes_held_out / lam) @ a + b
+                    sample_losses[place] += float(np.sum((y[held_out] - output) ** 2))
+        highest = float(np.mean([len(fold.train) for fold in self.folds])) / n
+        if not (np.all(np.isfinite(sample_losses)) and np.all(np.isfinite(losses))):
+            return highest
+        log_grid = np.log(np.array(grid, dtype=np.float64))
+        step = _lowest_point(log_grid, losses) - _lowest_point(log_grid, sample_losses)
+        return float(min(max(math.exp(step), EXTRAP_MIN), highest))
+
+
+def _lowest_point(x, values):
+    """Where a curve is lowest, from its ``values`` at the increasing points ``x``.
+
+    This is the lowest point of the parabola through the lowest value and its two neighbours. If the
+    lowest value is the first or the last one, it is its own place.
+    """
+    i = int(np.argmin(values))
+    if i == 0 or i == len(values) - 1:
+        return float(x[i])
+    left, middle, right = (float(point) for point in x[i - 1 : i + 2])
+    slope_left = (float(values[i]) - float(values[i - 1])) / (middle - left)
+    slope_right = (float(values[i + 1]) - float(values[i])) / (right - middle)
+    curvature = (slope_right - slope_left) / (right - left)
+    if not curvature > 0.0:
+        return middle
+    lowest = 0.5 * (left + middle) - slope_left / (2.0 * curvature)
+    return float(min(max(lowest, left), right))

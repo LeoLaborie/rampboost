@@ -151,8 +151,6 @@ REFINE_FUN_FACTOR = 3
 BINARY_SLOPES = True
 # Penalty ratios of the slopes that the cross-validation compares.
 SLOPE_GRID = (0.0001, 0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0)
-# The penalty of the weights is multiplied by one of these numbers.
-ALPHA_MULT = (1.0,)
 # What the slopes multiply: the standardised columns, their ranks on a normal scale, or both.
 RAW, RANK, BOTH = (0, 1, 2)
 SLOPE_FORMS = (RAW, RANK, BOTH)
@@ -281,8 +279,7 @@ KLR_SLOW = 0.5
 PRIMAL_RATIO = 0.5
 # The same limit, in the folds.
 S4_PRIMAL = 1.0
-# KLR_SLOW in the folds: below BIG_ROWS rows, then from BIG_ROWS on.
-S4_SLOW = 0.5
+# KLR_SLOW in the folds, from BIG_ROWS rows on.
 S4_SLOW_BIG = 0.9
 # KLR_TOL in the folds, from BIG_ROWS rows on.
 S4_TOL = 1e-7
