@@ -75,7 +75,7 @@ The protocol below was written on 2026-12-25, before any score of this version w
 
 ## Run it again
 
-You need Linux and [uv](https://docs.astral.sh/uv/). The whole benchmark takes 85 to 145 hours of CPU time, by an estimate made before the run.
+You need Linux and [uv](https://docs.astral.sh/uv/). The whole benchmark takes 70 to 100 hours of CPU time, estimated on twenty datasets before the run.
 
 ```bash
 git clone https://github.com/LeoLaborie/rampboost
