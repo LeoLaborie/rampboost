@@ -4,13 +4,12 @@ from ._conclusions import (
     _centres,
     _dual_exact,
     _dual_fast,
-    _dual_ridge_pen,
+    _dual_solve,
     _klr,
     _plr,
     _plr_b,
     _rank_stats,
     _slope_gram,
-    _slope_gram_mm,
     _slope_inputs,
     _tsk_design,
     _tsk_exact,
@@ -78,7 +77,7 @@ class _SlopeSelector:
                 lam = self.model.cfg.slope_grid[s_i] * n_tr * self.h0
                 pen_s = _tsk_pen(K, dd, alpha * am, lam) if primal else None
                 if primal and loose:
-                    a_w, res[s_i], ers[s_i], Gw = _plr_b(
+                    a_w, res[s_i], _, Gw = _plr_b(
                         Qtr,
                         self.y[tr],
                         pen_s,
@@ -327,8 +326,8 @@ class _SlopeSelector:
                             th0 = _ridge_solve(Q0.T @ Q0, Q0.T @ self.y[tr], pen0)
                             f0 = np.column_stack([np.ones(len(va)), Mva]) @ th0
                             l0 = _loss(self.model.cfg, self.y[va], f0)
-                        S = _slope_gram_mm(MM, Mtr, Ztr, Mtr, Ztr, C)
-                        Sv = _slope_gram_mm(MMv, Mva, Zva, Mtr, Ztr, C)
+                        S = _slope_gram(Mtr, Ztr, Mtr, Ztr, C, MM)
+                        Sv = _slope_gram(Mva, Zva, Mtr, Ztr, C, MMv)
                         for fast in (True, False) if self.reg_fast else (False,):
                             row, frow, rough = ([l0], [f0], False)
                             for a_i, am in enumerate(ALPHA_MULT):
@@ -347,9 +346,9 @@ class _SlopeSelector:
                                     )
                                     rough = rough or fv is not None
                                     if fv is None:
-                                        fv = _dual_ridge_pen(
-                                            A0 + S / lam, self.y[tr], A0v + Sv / lam, PEN0
-                                        )
+                                        solved = _dual_solve(A0 + S / lam, self.y[tr], PEN0)
+                                        if solved is not None:
+                                            fv = (A0v + Sv / lam) @ solved[0] + solved[1]
                                     if fv is None or not np.all(np.isfinite(fv)):
                                         row = None
                                         break

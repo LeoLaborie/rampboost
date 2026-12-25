@@ -286,8 +286,6 @@ S4_SLOW = 0.5
 S4_SLOW_BIG = 0.9
 # KLR_TOL in the folds, from BIG_ROWS rows on.
 S4_TOL = 1e-7
-# Safety factor of the bound on the held-out loss that these early stops can change.
-S4_SAFE = 3.0
 
 # ---- Solvers: float32 factors in regression
 

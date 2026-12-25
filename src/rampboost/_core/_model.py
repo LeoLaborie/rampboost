@@ -34,10 +34,10 @@ from scipy.optimize import nnls
 
 from ._conclusions import (
     _centres,
-    _curve_opt,
-    _dual_ridge,
     _dual_ridge_coef,
+    _dual_solve,
     _klr_exact,
+    _lowest_point,
     _plr,
     _press,
     _primal,
@@ -406,7 +406,6 @@ class _RuleBooster:
                 sample = np.sort(rng.permutation(len(train))[:size])
                 M, Z = M_train[sample], Z_train[sample]
                 C = _centres(M, Z) if centred else None
-                # Ridge regression written with products between rows: see _dual_ridge
                 penalty = penalty_ratio * size * row_curvature
                 products = M @ M.T / penalty
                 products_held_out = M_held_out @ M.T / penalty
@@ -414,17 +413,18 @@ class _RuleBooster:
                 slopes_held_out = _slope_gram(M_held_out, Z_held_out, M, Z, C)
                 for place, ratio in enumerate(grid):
                     slope_penalty = ratio * size * row_curvature
-                    output = _dual_ridge(
-                        products + slopes / slope_penalty,
-                        y[train][sample],
-                        products_held_out + slopes_held_out / slope_penalty,
-                    )
+                    solved = _dual_solve(products + slopes / slope_penalty, y[train][sample], 0.0)
+                    if solved is None:
+                        sample_losses[place] = np.inf
+                        continue
+                    a, b = solved
+                    output = (products_held_out + slopes_held_out / slope_penalty) @ a + b
                     sample_losses[place] += float(np.sum((y[held_out] - output) ** 2))
         n_fold = float(np.mean([len(train) for train, _ in folds]))
         if not (np.all(np.isfinite(sample_losses)) and np.all(np.isfinite(losses))):
             return n_fold / n
         log_grid = np.log(np.array(grid, dtype=np.float64))
-        step = _curve_opt(log_grid, losses) - _curve_opt(log_grid, sample_losses)
+        step = _lowest_point(log_grid, losses) - _lowest_point(log_grid, sample_losses)
         return float(min(max(math.exp(step), EXTRAP_MIN), n_fold / n))
 
     # ---- The model, on all rows

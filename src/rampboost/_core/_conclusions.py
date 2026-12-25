@@ -1,12 +1,46 @@
-import math
+"""Linear formulas at the end of the rules, and the regressions that fit them.
+
+A plain rule k adds m_k(x) w_k to the output for a row x, where m_k(x) is its membership, from 0 to
+1, and w_k its weight. With a linear formula, it adds
+
+    m_k(x) (w_k + v_k1 (z_1(x) - C_k1) + v_k2 (z_2(x) - C_k2) + ...)
+
+The inputs z_j are the columns of the data, brought to a common scale, or their ranks. They are the
+same for all rules. The slopes v_kj say how the output changes with z_j where the rule applies. C_kj
+is 0, or the mean of z_j over the rows of the rule. Rules with such conclusions are called TSK
+rules, for Takagi, Sugeno and Kang: hence the ``tsk`` in some names.
+
+Once the conditions of the rules are known, the output is linear in all the unknowns, F = Q theta:
+
+    columns of Q                                 theta    penalty
+    1                                            b        PEN0, almost none
+    m_k                for each rule k           w_k      alpha
+    m_k (z_j - C_kj)   for each k and input j    v_kj     lam
+
+So this is a ridge regression, or a logistic regression with the same penalties. The names used
+below: M holds the memberships (rows x rules), Z the inputs (rows x inputs), C the centres (rules x
+inputs), S the last block of Q, and P = diag(penalties).
+
+Two ways to solve the same problem. K rules and d inputs make p = 1 + K + K d columns, which is
+often more than the n rows. The best theta is a combination of the rows of Q, so it can be found
+with one unknown per column or with one unknown per row (the primal and the dual forms):
+
+    by columns    theta = (Q'Q + P)^-1 Q'y                           a system of p equations
+    by rows       theta = P^-1 Q'a,  a = (G + I)^-1 y,               a system of n equations
+                  G = Q P^-1 Q' = 1 / PEN0 + M M' / alpha + S S' / lam
+
+G is called a kernel matrix. ``_slope_gram`` computes S S' without S. For new rows, the output is
+F = G_new a, where G_new has the products between the new rows and the training rows.
+
+``tests/test_core_ridge.py`` compares the solutions by columns and by rows with each other, and with
+textbook formulas.
+"""
 
 import numpy as np
-from scipy.linalg import cho_factor, cho_solve
 from scipy.linalg.lapack import dpotrf, dpotrs, spotrf, spotrs
 from scipy.special import ndtri
 
 from ._config import (
-    ALPHA_MULT,
     BOTH,
     DUAL_REFINE,
     KLR_FLOOR,
@@ -18,81 +52,89 @@ from ._config import (
     PRIMAL_RATIO,
     RANK,
     RAW,
-    S4_SAFE,
-    S4_SLOW,
 )
-from ._linalg import _ridge_solve
-from ._loss import _logloss_sum, _loss, _sig, _sigmoid
+from ._linalg import _ridge_chol, _ridge_solve
+from ._loss import _logloss_sum, _loss, _penalised_logloss, _sig, _sigmoid
+
+# ---- the inputs of the formulas
 
 
 def _z_stats(X):
-    """Centre, scale and clip range (in standard units) of every variable."""
-    d = X.shape[1]
-    m = np.zeros(d)
-    s = np.ones(d)
-    lo = np.zeros(d)
-    hi = np.zeros(d)
-    for j in range(d):
+    """What ``_z_values`` needs to know about each column of the training rows: its mean, its
+    standard deviation, and its lowest and highest values in standard deviations from the mean.
+
+    A column with a single value gets (0, 1, 0, 0), which makes its input 0 everywhere.
+    """
+    n_columns = X.shape[1]
+    mean = np.zeros(n_columns)
+    scale = np.ones(n_columns)
+    low = np.zeros(n_columns)
+    high = np.zeros(n_columns)
+    for j in range(n_columns):
         x = X[:, j]
-        xo = x[~np.isnan(x)]
-        if xo.size >= 2:
-            mj = float(xo.mean())
-            sj = float(xo.std())
-            if sj > 1e-12:
-                m[j], s[j] = (mj, sj)
-                lo[j] = (float(xo.min()) - mj) / sj
-                hi[j] = (float(xo.max()) - mj) / sj
-    return (m, s, lo, hi)
+        x = x[~np.isnan(x)]
+        if x.size < 2:
+            continue
+        deviation = float(x.std())
+        if deviation > 1e-12:
+            mean[j], scale[j] = float(x.mean()), deviation
+            low[j] = (float(x.min()) - mean[j]) / deviation
+            high[j] = (float(x.max()) - mean[j]) / deviation
+    return (mean, scale, low, high)
 
 
 def _z_values(X, stats):
-    """Standardised variables clipped to the training range; missing -> 0 (mean)."""
-    m, s, lo, hi = stats
-    Z = np.clip((X - m) / s, lo, hi)
+    """The columns in standard deviations from their training mean.
+
+    Values outside the training range count as its nearest end, so that a slope never goes on
+    beyond the data it was fitted on. A missing value counts as the mean, which is 0 here.
+    """
+    mean, scale, low, high = stats
+    Z = np.clip((X - mean) / scale, low, high)
     Z[np.isnan(Z)] = 0.0
     return Z
 
 
 def _rank_stats(X):
-    """Per variable: sorted distinct training values and their rank-Gauss scores."""
-    out = []
+    """What ``_rank_values`` needs to know about each column of the training rows: its distinct
+    values, and a score for each one. None for a column with a single value.
+
+    The score is the place of the value in the sorted column, brought to the scale of a normal
+    distribution: a value with a share q of the rows below it, plus half of the rows equal to it,
+    gets the number that a standard normal variable stays under with probability q. The scores are
+    then standardised. They depend on the order of the values only, so an extreme value has no more
+    effect than any other largest value.
+    """
+    tables = []
     for j in range(X.shape[1]):
         x = X[:, j]
-        xo = x[~np.isnan(x)]
-        if xo.size < 2:
-            out.append(None)
+        x = x[~np.isnan(x)]
+        values, place, counts = np.unique(x, return_inverse=True, return_counts=True)
+        if values.size < 2:
+            tables.append(None)
             continue
-        u, inv, cnt = np.unique(xo, return_inverse=True, return_counts=True)
-        if u.size < 2:
-            out.append(None)
-            continue
-        cum = np.cumsum(cnt)
-        sc = ndtri((cum - 0.5 * cnt) / xo.size)
-        v = sc[inv]
-        mu = float(v.mean())
-        sd = float(v.std())
-        if not sd > 1e-12:
-            out.append(None)
-            continue
-        out.append((u, (sc - mu) / sd))
-    return out
+        scores = ndtri((np.cumsum(counts) - 0.5 * counts) / x.size)
+        of_rows = scores[place]
+        mean, deviation = float(of_rows.mean()), float(of_rows.std())
+        tables.append((values, (scores - mean) / deviation) if deviation > 1e-12 else None)
+    return tables
 
 
-def _rank_values(X, rstats):
-    """Rank-Gauss scores, interpolated between training values, clamped outside their
-    range; missing -> 0 (mean)."""
+def _rank_values(X, tables):
+    """The scores of ``_rank_stats``, with straight lines between the training values and constants
+    outside their range. A missing value gets 0, the mean."""
     Z = np.zeros(X.shape)
-    for j, st in enumerate(rstats):
-        if st is None:
-            continue
-        u, sc = st
-        x = X[:, j]
-        ok = ~np.isnan(x)
-        Z[ok, j] = np.interp(x[ok], u, sc)
+    for j, table in enumerate(tables):
+        if table is not None:
+            known = ~np.isnan(X[:, j])
+            Z[known, j] = np.interp(X[known, j], *table)
     return Z
 
 
 def _slope_inputs(X, form, zs, rs):
+    """The inputs Z of the formulas. ``form`` is ``RAW`` (columns on a standard scale), ``RANK``
+    (ranks), or ``BOTH``, which has two inputs per column of X. ``zs`` and ``rs`` come from
+    ``_z_stats`` and ``_rank_stats`` on the training rows."""
     if form == RAW:
         return _z_values(X, zs)
     if form == RANK:
@@ -101,22 +143,23 @@ def _slope_inputs(X, form, zs, rs):
 
 
 def _centres(M, Z):
-    """Membership-weighted mean of every slope input within every rule (K x d)."""
-    s = M.sum(axis=0)
-    return M.T @ Z / np.maximum(s, 1e-12)[:, None]
+    """The mean of each input over the rows of each rule, weighted by their memberships."""
+    return M.T @ Z / np.maximum(M.sum(axis=0), 1e-12)[:, None]
+
+
+# ---- the columns and their products
 
 
 def _tsk_design(M, Z, C=None):
-    """[1, memberships, membership_k * (z_j - c_kj) for every rule k and input j]."""
-    n, K = M.shape
-    if C is None:
-        S = (M[:, :, None] * Z[:, None, :]).reshape(n, K * Z.shape[1])
-    else:
-        S = (M[:, :, None] * (Z[:, None, :] - C[None, :, :])).reshape(n, K * Z.shape[1])
-    return np.column_stack([np.ones(n), M, S])
+    """The matrix Q: 1, then the memberships, then S. The columns m_k (z_j - C_kj) of S go rule
+    after rule. No C means 0."""
+    inputs = Z[:, None, :] if C is None else Z[:, None, :] - C[None, :, :]
+    slopes = (M[:, :, None] * inputs).reshape(len(M), M.shape[1] * Z.shape[1])
+    return np.column_stack([np.ones(len(M)), M, slopes])
 
 
 def _tsk_pen(K, d, alpha, lam):
+    """The penalty of each column of ``_tsk_design``, for K rules and d inputs."""
     pen = np.empty(1 + K + K * d)
     pen[0] = PEN0
     pen[1 : 1 + K] = alpha
@@ -124,408 +167,487 @@ def _tsk_pen(K, d, alpha, lam):
     return pen
 
 
-def _slope_gram(Ma, Za, Mb, Zb, C=None):
-    """Inner products S_a S_b' of the TSK-1 slope blocks of two row sets, without
-    forming them: sum_k m_ak m_bk (z_a - c_k)'(z_b - c_k)."""
-    G = Ma @ Mb.T * (Za @ Zb.T)
+def _slope_gram(Ma, Za, Mb, Zb, C=None, products=None):
+    """The products S_a S_b' between the rows of two tables a and b, without the matrices S.
+
+    For a row i of a and a row j of b, whose inputs are the vectors z_i and z_j,
+
+        (S_a S_b')_ij = sum over the rules k of m_ik m_jk (z_i - C_k)'(z_j - C_k)
+
+    Without C, this is (M_a M_b')_ij times (Z_a Z_b')_ij. With C, the product is expanded in four
+    terms. ``products`` is M_a M_b', if the caller has it.
+    """
+    G = (Ma @ Mb.T if products is None else products) * (Za @ Zb.T)
     if C is None:
         return G
-    Aa = Za @ C.T
-    Ab = Zb @ C.T
-    cc = np.sum(C * C, axis=1)
-    return G - Ma * Aa @ Mb.T - Ma @ (Mb * Ab).T + Ma * cc[None, :] @ Mb.T
+    a_to_centres = Za @ C.T
+    b_to_centres = Zb @ C.T
+    centre_squares = np.sum(C * C, axis=1)
+    return (
+        G
+        - Ma * a_to_centres @ Mb.T
+        - Ma @ (Mb * b_to_centres).T
+        + Ma * centre_squares[None, :] @ Mb.T
+    )
 
 
-def _klr(Kt, y, a0=None):
-    """Ridge logistic fit in kernel form (Kt = Q diag(pen)^-1 Q', f = Kt a): chord steps
-    a <- a - (I + W Kt)^-1 (a + p - y), W refreshed (Newton, R&W 2006 alg. 3.1) when the
-    decrement falls by less than KLR_SLOW."""
-    n = y.size
-    a = np.zeros(n) if a0 is None else np.array(a0, dtype=np.float64)
-    f = Kt @ a
-    obj = _logloss_sum(y, f) + 0.5 * float(a @ f)
-    fac, sw, last = (None, None, None)
-    fresh = False
-    for _ in range(KLR_ITER):
-        p = _sig(f)
-        r = a + p - y
-        if fac is None:
-            sw = np.sqrt(np.maximum(p * (1.0 - p), 1e-12))
-            B = sw[:, None] * Kt * sw[None, :]
-            B[np.diag_indices_from(B)] += 1.0
-            fac, info = dpotrf(B, lower=1, clean=0, overwrite_a=1)
-            if info != 0:
-                B = sw[:, None] * Kt * sw[None, :]
-                B[np.diag_indices_from(B)] += 1.0 + 1e-08 * float(np.sum(sw * sw * np.diag(Kt)) + n)
-                fac, info = dpotrf(B, lower=1, clean=0, overwrite_a=1)
-                if info != 0:
-                    break
-            fresh, last = (True, None)
-        Kr = Kt @ r
-        step = r - sw * dpotrs(fac, sw * Kr, lower=1)[0]
-        dec = float(Kr @ step)
-        if not dec > KLR_TOL * (1.0 + abs(obj)):
+# ---- regression, one unknown per row
+#
+# The intercept has almost no penalty, so 1 / PEN0 would be a million in every cell of G, and digits
+# would be lost. In these functions, G leaves this term out, and the intercept b is solved apart:
+#
+#     (G + I) a = y - b    and    PEN0 b = sum(a)
+#
+# With u = (G + I)^-1 y and v = (G + I)^-1 1, this gives b = sum(u) / (PEN0 + sum(v)), a = u - b v.
+
+
+def _intercept(u, v, pen0):
+    """The intercept b, from the solutions u and v above."""
+    return float(u.sum()) / (pen0 + float(v.sum()))
+
+
+def _dual_solve(Kt, y, pen0):
+    """The unknowns a and the intercept b for the products ``Kt`` of the training rows, which are
+    overwritten. With ``pen0`` = 0, the intercept is free. None if a number is not finite or if
+    rounding makes the system impossible to solve."""
+    Kt[np.diag_indices_from(Kt)] += 1.0
+    factor, info = dpotrf(Kt, lower=1, clean=0, overwrite_a=1)
+    if info != 0:
+        return None
+    u, v = dpotrs(factor, np.column_stack([y, np.ones(y.size)]), lower=1)[0].T
+    b = _intercept(u, v, pen0)
+    return (u - b * v, b)
+
+
+def _dual_fast(Kt, y, Kv, pen0):
+    """The outputs of new rows, from the products ``Kt`` of the training rows and ``Kv`` of the new
+    rows with the training rows. ``Kt`` is overwritten.
+
+    The system is solved in float32, which is faster if it is large. Then what is left of the right
+    side is computed in float64, and solved again in float32 to correct the solution, until a
+    correction is below 1e-10 of it. None if this takes more than ``DUAL_REFINE`` corrections.
+    """
+    Kt[np.diag_indices_from(Kt)] += 1.0
+    factor, info = spotrf(Kt.astype(np.float32), lower=1, clean=0, overwrite_a=1)
+    if info != 0:
+        return None
+    sides = np.column_stack([y, np.ones(y.size)])
+    solution = spotrs(factor, sides.astype(np.float32), lower=1)[0].astype(np.float64)
+    for _ in range(DUAL_REFINE):
+        left = (sides - Kt @ solution).astype(np.float32)
+        correction = spotrs(factor, left, lower=1)[0].astype(np.float64)
+        solution += correction
+        size = np.max(np.abs(solution), axis=0)
+        if np.all(np.max(np.abs(correction), axis=0) <= 1e-10 * size):
+            u, v = solution.T
+            b = _intercept(u, v, pen0)
+            return Kv @ (u - b * v) + b
+    return None
+
+
+def _dual_ridge_coef(M, Z, C, y, al, lam, pen0):
+    """All the unknowns b, w and v, in the order of the columns of ``_tsk_design``, for the
+    penalties ``al`` of the weights and ``lam`` of the slopes. None if ``_dual_solve`` fails.
+
+    They are P^-1 Q'a: w_k = m_k'a / al, and v_kj = sum over the rows of a m_k (z_j - C_kj) / lam.
+    """
+    Kt = _slope_gram(M, Z, M, Z, C)
+    Kt /= lam
+    Kt += (M @ M.T) / al
+    solved = _dual_solve(Kt, y, pen0)
+    if solved is None:
+        return None
+    a, b = solved
+    weights = M.T @ a
+    slopes = (M * a[:, None]).T @ Z
+    if C is not None:
+        slopes -= weights[:, None] * C
+    return np.concatenate([[b], weights / al, slopes.ravel() / lam])
+
+
+def _press(Kt, y):
+    """The mean squared leave-one-out error: each row is predicted by a model fitted on the others.
+
+    No model is fitted again. With H = (Kt + I)^-1 and h = H 1, the errors of the full model with a
+    free intercept are a = H y - b h, where b = h'y / 1'h. The error of row i without row i is
+
+        a_i / (H_ii - h_i^2 / 1'h)
+    """
+    H = np.linalg.inv(Kt + np.eye(y.size))
+    h = H.sum(axis=1)
+    total = float(h.sum())
+    a = H @ y - float(h @ y) / total * h
+    share = np.diag(H) - h * h / total
+    return float(np.mean((a / np.maximum(share, 1e-09)) ** 2))
+
+
+# ---- regression, held-out losses of a fold
+
+
+def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast=False):
+    """Fit the weights and the slopes on the training rows of a fold, for several penalties.
+
+    - ``fold``: the training rows and the held-out rows;
+    - ``design``: the memberships of the training rows and of the held-out rows in the rules of this
+      fold, then ``_z_stats`` and ``_rank_stats`` of its training rows;
+    - ``form``: what the slopes multiply (see ``_slope_inputs``), and whether it is centred;
+    - ``cols``: the choices to compute. Choice c has the penalty ratio ``slope_grid[c - 1]``;
+    - ``alpha_ratio``: the penalty ratio of the weights. A ratio times the number of training rows
+      and ``h0`` gives a penalty.
+
+    Returns {choice: (loss, outputs)} for the held-out rows.
+
+    The system has one equation per column or per row, whichever is fewer. With ``fast``, it is
+    solved in float32 and then corrected, which leaves a relative error close to 1e-10.
+    """
+    train, held_out = fold
+    M_train, M_held_out, zstats, rstats = design
+    inputs, centred = form
+    n_rules = M_train.shape[1]
+    n_inputs = X.shape[1] * (2 if inputs == BOTH else 1)
+    if 1 + n_rules + n_rules * n_inputs > len(train):
+        results = _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast)
+        if all(np.isfinite(loss) for loss, _ in results.values()):
+            return results
+    Z_train = _slope_inputs(X[train], inputs, zstats, rstats)
+    Z_held_out = _slope_inputs(X[held_out], inputs, zstats, rstats)
+    C = _centres(M_train, Z_train) if centred else None
+    Q_train = _tsk_design(M_train, Z_train, C)
+    Q_held_out = _tsk_design(M_held_out, Z_held_out, C)
+    products = Q_train.T @ Q_train
+    with_target = Q_train.T @ y[train]
+    alpha = alpha_ratio * len(train) * h0
+    results = {}
+    for choice in cols:
+        lam = cfg.slope_grid[choice - 1] * len(train) * h0
+        penalties = _tsk_pen(n_rules, n_inputs, alpha, lam)
+        theta = _ridge_chol(products, with_target, penalties) if fast else None
+        if theta is None:
+            theta = _ridge_solve(products, with_target, penalties)
+        output = Q_held_out @ theta
+        results[choice] = (_loss(cfg, y[held_out], output), output)
+    return results
+
+
+def _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast=False):
+    """``_tsk_exact`` with one unknown per row. The loss is infinite for a choice that fails."""
+    train, held_out = fold
+    M_train, M_held_out, zstats, rstats = design
+    inputs, centred = form
+    Z_train = _slope_inputs(X[train], inputs, zstats, rstats)
+    Z_held_out = _slope_inputs(X[held_out], inputs, zstats, rstats)
+    C = _centres(M_train, Z_train) if centred else None
+    alpha = alpha_ratio * len(train) * h0
+    products = M_train @ M_train.T
+    slopes = _slope_gram(M_train, Z_train, M_train, Z_train, C, products)
+    products_held_out = M_held_out @ M_train.T
+    slopes_held_out = _slope_gram(M_held_out, Z_held_out, M_train, Z_train, C, products_held_out)
+    products /= alpha
+    products_held_out /= alpha
+    results = {}
+    for choice in cols:
+        lam = cfg.slope_grid[choice - 1] * len(train) * h0
+        G_held_out = products_held_out + slopes_held_out / lam
+        output = _dual_fast(products + slopes / lam, y[train], G_held_out, PEN0) if fast else None
+        if output is None:
+            solved = _dual_solve(products + slopes / lam, y[train], PEN0)
+            if solved is None:
+                results[choice] = (np.inf, None)
+                continue
+            a, b = solved
+            output = G_held_out @ a + b
+        results[choice] = (_loss(cfg, y[held_out], output), output)
+    return results
+
+
+# ---- classification
+#
+# The log loss needs Newton's method: a series of steps, each one with a new Hessian matrix (the
+# second derivatives) to compute and to factorise. That is most of the work, and the slopes are
+# fitted for hundreds of combinations of a fold, a form and a penalty.
+#
+# So ``_minimise`` keeps each factorised Hessian for several steps. The gradient is always exact, so
+# the steps lead to the same minimum. They only get there a little less directly.
+
+
+class _ByColumns:
+    """The penalised log loss of F = Q theta, with one unknown per column of Q.
+
+        loss       sum of log(1 + exp(F)) - y F, plus 1/2 theta'P theta
+        gradient   g = Q'(p - y) + P theta,  with p = 1 / (1 + exp(-F))
+        Hessian    A = Q'HQ + P,             with H = diag(p (1 - p))
+        step       A^-1 g, to subtract from theta
+
+    The decrement g'A^-1 g is about twice what the loss can still fall by.
+    """
+
+    def __init__(self, Q, y, penalties):
+        self.Q = Q
+        self.y = y
+        self.penalties = penalties
+
+    def output(self, theta):
+        return self.Q @ theta
+
+    def loss(self, theta, F):
+        return _penalised_logloss(self.y, F, self.penalties, theta)
+
+    def factorise(self, p):
+        """The Cholesky factor of the Hessian, or None if rounding makes this impossible."""
+        weighted = self.Q * np.sqrt(np.maximum(p * (1.0 - p), 1e-12))[:, None]
+        A = weighted.T @ weighted
+        A[np.diag_indices_from(A)] += self.penalties
+        factor, info = dpotrf(A, lower=1, clean=0, overwrite_a=0)
+        if info != 0:
+            A[np.diag_indices_from(A)] += 1e-08 * (float(np.trace(A)) + 1.0)
+            factor, info = dpotrf(A, lower=1, clean=0, overwrite_a=0)
+        return factor if info == 0 else None
+
+    def step(self, factor, theta, p):
+        """The step and its decrement."""
+        gradient = self.Q.T @ (p - self.y) + self.penalties * theta
+        step = dpotrs(factor, gradient, lower=1)[0]
+        return step, float(gradient @ step)
+
+
+class _ByColumnsFloat32(_ByColumns):
+    """``_ByColumns`` with Hessians in float32, which is faster.
+
+    ``products`` is the matrix Q'HQ of the last Hessian. The Hessian for other penalties P can start
+    from it: H is not the right one any more, but it is close.
+    """
+
+    products = None
+
+    def factorise(self, p):
+        roots = np.sqrt(np.maximum(p * (1.0 - p), 1e-12))
+        weighted = np.empty(self.Q.shape, dtype=np.float32)
+        np.multiply(self.Q, roots[:, None], out=weighted, casting="same_kind")
+        self.products = (weighted.T @ weighted).astype(np.float64)
+        factor = self.with_penalties(self.products)
+        if factor is None:
+            weighted = self.Q * roots[:, None]
+            self.products = weighted.T @ weighted
+            factor = self.with_penalties(self.products)
+        if factor is None:
+            self.products = None
+        return factor
+
+    def with_penalties(self, products):
+        """The Cholesky factor of ``products`` + P, or None."""
+        A = products + np.diag(self.penalties)
+        factor, info = dpotrf(A, lower=1, clean=0, overwrite_a=1)
+        return factor if info == 0 else None
+
+
+class _ByRows:
+    """The same problem as ``_ByColumns``, with one unknown per row: theta = P^-1 Q'a.
+
+    ``G`` is Q P^-1 Q', so that F = G a, and theta'P theta = a'G a.
+
+        gradient   G r,          with r = a + p - y
+        Hessian    G H G + G
+        step       r - R (I + R G R)^-1 R G r,  with R = sqrt(H)
+
+    This way to write the step is from Rasmussen and Williams (2006), Gaussian Processes for Machine
+    Learning, algorithm 3.1. All eigenvalues of I + R G R are at least 1, while G can be singular.
+    """
+
+    def __init__(self, G, y):
+        self.G = G
+        self.y = y
+
+    def output(self, a):
+        return self.G @ a
+
+    def loss(self, a, F):
+        return _logloss_sum(self.y, F) + 0.5 * float(a @ F)
+
+    def factorise(self, p):
+        """R, and the Cholesky factor of I + R G R. None if rounding makes this impossible."""
+        roots = np.sqrt(np.maximum(p * (1.0 - p), 1e-12))
+        A = roots[:, None] * self.G * roots[None, :]
+        A[np.diag_indices_from(A)] += 1.0
+        factor, info = dpotrf(A, lower=1, clean=0, overwrite_a=1)
+        if info != 0:
+            A = roots[:, None] * self.G * roots[None, :]
+            trace = float(np.sum(roots * roots * np.diag(self.G)) + self.y.size)
+            A[np.diag_indices_from(A)] += 1.0 + 1e-08 * trace
+            factor, info = dpotrf(A, lower=1, clean=0, overwrite_a=1)
+        return (roots, factor) if info == 0 else None
+
+    def step(self, factor, a, p):
+        """The step and its decrement."""
+        roots, factor = factor
+        r = a + p - self.y
+        gradient = self.G @ r
+        step = r - roots * dpotrs(factor, roots * gradient, lower=1)[0]
+        return step, float(gradient @ step)
+
+
+def _shorten(problem, unknowns, step, loss, halve=True):
+    """Subtract the step, or half of it, a quarter... until the loss is not above ``loss``.
+
+    Returns the new unknowns, their outputs and their loss. None if this fails, or if the whole step
+    fails and ``halve`` is False.
+    """
+    length = 1.0
+    while length >= 1e-06:
+        candidate = unknowns - length * step
+        F = problem.output(candidate)
+        value = problem.loss(candidate, F)
+        if value <= loss:
+            return candidate, F, value
+        if not halve:
+            return None
+        length *= 0.5
+    return None
+
+
+def _minimise(
+    problem,
+    unknowns,
+    factor=None,
+    tolerance=KLR_TOL,
+    slow=KLR_SLOW,
+    unchecked=KLR_FLOOR,
+    most_steps=KLR_ITER,
+):
+    """The unknowns that minimise the loss of ``problem``, from a first guess.
+
+    A step ends the search if its decrement is at most ``tolerance``, times 1 + the loss. The
+    Hessian is computed again if a step leaves more than a share ``slow`` of the decrement, or if it
+    does not lower the loss. Steps are halved only right after a new Hessian: an old one can point
+    the wrong way. Below ``unchecked``, times 1 + the loss, the loss is not compared any more,
+    because rounding hides its fall.
+
+    ``factor`` is a factorised Hessian to start with, even if it is not quite the right one.
+    """
+    F = problem.output(unknowns)
+    loss = problem.loss(unknowns, F)
+    previous = None  # decrement of the last step with this Hessian
+    is_new = False  # whether the Hessian was computed at these unknowns
+    for _ in range(most_steps):
+        p = _sig(F)
+        if factor is None:
+            factor = problem.factorise(p)
+            if factor is None:
+                break
+            is_new, previous = True, None
+        step, decrement = problem.step(factor, unknowns, p)
+        scale = 1.0 + abs(loss)
+        if not decrement > tolerance * scale:
             break
-        if last is not None and dec > KLR_SLOW * last:
-            fac = None
+        if previous is not None and decrement > slow * previous:
+            factor = None
             continue
-        if not fresh and dec <= KLR_FLOOR * (1.0 + abs(obj)):
-            a = a - step
-            f = Kt @ a
-            obj = _logloss_sum(y, f) + 0.5 * float(a @ f)
-            last = dec
-            continue
-        t = 1.0
-        accepted = False
-        while t >= 1e-06:
-            cand = a - t * step
-            fc = Kt @ cand
-            oc = _logloss_sum(y, fc) + 0.5 * float(cand @ fc)
-            if oc <= obj:
-                accepted = True
-                break
-            if not fresh:
-                break
-            t *= 0.5
-        if not accepted:
-            if fresh:
-                break
-            fac = None
-            continue
-        a, f, obj = (cand, fc, oc)
-        last, fresh = (dec, False)
-    return a
+        if not is_new and decrement <= unchecked * scale:
+            unknowns = unknowns - step
+            F = problem.output(unknowns)
+            loss = problem.loss(unknowns, F)
+        else:
+            moved = _shorten(problem, unknowns, step, loss, halve=is_new)
+            if moved is None:
+                if is_new:
+                    break
+                factor = None
+                continue
+            unknowns, F, loss = moved
+        previous, is_new = decrement, False
+    return unknowns
 
 
 def _primal(n, p):
-    """True when the primal form (p coefficients) is cheaper than the kernel form."""
+    """Whether to solve by columns and not by rows, for n rows and p columns.
+
+    A step costs about p^2 n + p^3 / 3 operations by columns and n^3 / 3 by rows. These numbers are
+    equal for p = 0.53 n.
+    """
     return p <= PRIMAL_RATIO * n
 
 
 def _plr(Q, y, pen, th0=None):
-    """_klr in primal form (theta), the factor being that of Q'WQ + diag(pen)."""
-    th = np.zeros(Q.shape[1]) if th0 is None else np.array(th0, dtype=np.float64)
-    f = Q @ th
-    obj = _logloss_sum(y, f) + 0.5 * float(np.dot(pen, th * th))
-    fac, last = (None, None)
-    fresh = False
-    for _ in range(KLR_ITER):
-        p = _sig(f)
-        g = Q.T @ (p - y) + pen * th
-        if fac is None:
-            Qw = Q * np.sqrt(np.maximum(p * (1.0 - p), 1e-12))[:, None]
-            H = Qw.T @ Qw
-            H[np.diag_indices_from(H)] += pen
-            fac, info = dpotrf(H, lower=1, clean=0, overwrite_a=0)
-            if info != 0:
-                H[np.diag_indices_from(H)] += 1e-08 * (float(np.trace(H)) + 1.0)
-                fac, info = dpotrf(H, lower=1, clean=0, overwrite_a=0)
-                if info != 0:
-                    break
-            fresh, last = (True, None)
-        step = dpotrs(fac, g, lower=1)[0]
-        dec = float(g @ step)
-        if not dec > KLR_TOL * (1.0 + abs(obj)):
-            break
-        if last is not None and dec > KLR_SLOW * last:
-            fac = None
-            continue
-        if not fresh and dec <= KLR_FLOOR * (1.0 + abs(obj)):
-            th = th - step
-            f = Q @ th
-            obj = _logloss_sum(y, f) + 0.5 * float(np.dot(pen, th * th))
-            last = dec
-            continue
-        t = 1.0
-        accepted = False
-        while t >= 1e-06:
-            cand = th - t * step
-            fc = Q @ cand
-            oc = _logloss_sum(y, fc) + 0.5 * float(np.dot(pen, cand * cand))
-            if oc <= obj:
-                accepted = True
-                break
-            if not fresh:
-                break
-            t *= 0.5
-        if not accepted:
-            if fresh:
-                break
-            fac = None
-            continue
-        th, f, obj = (cand, fc, oc)
-        last, fresh = (dec, False)
-    return th
+    """The unknowns theta, one per column of Q, for the penalties ``pen``. ``th0`` is a first
+    guess."""
+    theta = np.zeros(Q.shape[1]) if th0 is None else np.array(th0, dtype=np.float64)
+    return _minimise(_ByColumns(Q, y, pen), theta)
 
 
-def _gram32(Q, sw, pen):
-    Qw = np.empty(Q.shape, dtype=np.float32)
-    np.multiply(Q, sw[:, None], out=Qw, casting="same_kind")
-    Gw = (Qw.T @ Qw).astype(np.float64)
-    del Qw
-    fac, info = dpotrf(Gw + np.diag(pen), lower=1, clean=0, overwrite_a=1)
-    if info == 0:
-        return (Gw, fac)
-    Qw = Q * sw[:, None]
-    Gw = Qw.T @ Qw
-    fac, info = dpotrf(Gw + np.diag(pen), lower=1, clean=0, overwrite_a=1)
-    return (Gw, fac) if info == 0 else (None, None)
+def _plr_b(Q, y, pen, th0, Gw, Qv, yv, tol=KLR_TOL, slow=KLR_SLOW):
+    """``_plr`` for one of several penalties, tried one after the other: it starts from what the
+    last one left, and scores the held-out rows ``Qv`` and ``yv``.
+
+    ``th0`` and ``Gw`` are the first and the last results of the call for the last penalty: theta,
+    and the products Q'HQ. ``tol`` and ``slow`` are the limits of ``_minimise``.
+
+    Returns theta, the held-out outputs, their loss, and the products. If this fails, the outputs
+    are None and the loss is infinite.
+    """
+    theta = np.zeros(Q.shape[1]) if th0 is None else np.array(th0, dtype=np.float64)
+    problem = _ByColumnsFloat32(Q, y, pen)
+    problem.products = Gw
+    factor = None if Gw is None else problem.with_penalties(Gw)
+    steps = 4 * KLR_ITER
+    theta = _minimise(problem, theta, factor, tol, slow, unchecked=0.0, most_steps=steps)
+    output = Qv @ theta
+    if problem.products is None or not np.all(np.isfinite(output)):
+        return theta, None, np.inf, problem.products
+    return theta, output, _logloss_sum(yv, output), problem.products
 
 
-def _plr_b(Q, y, pen, th0, Gw, Qv, yv, tol=KLR_TOL, slow=S4_SLOW):
-    """_plr, first factor from the last fit's Gram Gw, refreshed past S4_SLOW: fit,
-    held-out logits, their loss error bound, Gram."""
-    th = np.zeros(Q.shape[1]) if th0 is None else np.array(th0, dtype=np.float64)
-    f = Q @ th
-    obj = _logloss_sum(y, f) + 0.5 * float(np.dot(pen, th * th))
-    fac, last, fresh, dec, rho = (None, None, False, np.inf, 0.0)
-    if Gw is not None:
-        fac, info = dpotrf(Gw + np.diag(pen), lower=1, clean=0, overwrite_a=1)
-        if info != 0:
-            fac = None
-    for _ in range(4 * KLR_ITER):
-        p = _sig(f)
-        g = Q.T @ (p - y) + pen * th
-        if fac is None:
-            Gw, fac = _gram32(Q, np.sqrt(np.maximum(p * (1.0 - p), 1e-12)), pen)
-            if fac is None:
-                return (th, None, np.inf, None)
-            fresh, last, rho = (True, None, 0.0)
-        step = dpotrs(fac, g, lower=1)[0]
-        dec = float(g @ step)
-        if last is not None:
-            rho = max(rho, dec / last)
-        if not dec > tol * (1.0 + abs(obj)):
-            break
-        if last is not None and dec > slow * last:
-            fac = None
-            continue
-        t = 1.0
-        accepted = False
-        while t >= 1e-06:
-            cand = th - t * step
-            fc = Q @ cand
-            oc = _logloss_sum(y, fc) + 0.5 * float(np.dot(pen, cand * cand))
-            if oc <= obj:
-                accepted = True
-                break
-            if not fresh:
-                break
-            t *= 0.5
-        if not accepted:
-            if fresh:
-                break
-            fac = None
-            continue
-        th, f, obj = (cand, fc, oc)
-        last, fresh = (dec, False)
-    else:
-        dec = np.inf
-    fv = Qv @ th
-    if fac is None or not dec < np.inf or (not rho < S4_SLOW + 1e-09):
-        return (th, fv, np.inf, Gw)
-    gv = Qv.T @ (_sig(fv) - yv)
-    gh = float(gv @ dpotrs(fac, gv, lower=1)[0])
-    tail = math.sqrt(max(dec, 0.0)) / (1.0 - math.sqrt(rho))
-    err = S4_SAFE * math.sqrt(max(gh, 0.0)) * (
-        tail + 4.0 * math.sqrt(tol * (1.0 + abs(obj)))
-    ) + 1e-12 * abs(_logloss_sum(yv, fv))
-    return (th, fv, err if np.isfinite(err) else np.inf, Gw)
+def _klr(Kt, y, a0=None):
+    """The unknowns a, one per row, for the products ``Kt`` = Q P^-1 Q'. ``a0`` is a first guess."""
+    a = np.zeros(y.size) if a0 is None else np.array(a0, dtype=np.float64)
+    return _minimise(_ByRows(Kt, y), a)
 
 
 def _klr_exact(Kt, y):
-    """Newton for the same minimiser (R&W alg. 3.1, step halving), for the final model."""
-    n = y.size
-    a = np.zeros(n)
-    f = Kt @ a
-    obj = _logloss_sum(y, f) + 0.5 * float(a @ f)
-    eye = np.eye(n)
+    """``_klr`` for the final model: Newton's method, with a new Hessian at each step.
+
+    The new unknowns are written as in algorithm 3.1 of Rasmussen and Williams (see ``_ByRows``):
+
+        a_new = c - R (I + R G R)^-1 R G c,  with c = H F + y - p
+    """
+    problem = _ByRows(Kt, y)
+    a = np.zeros(y.size)
+    F = problem.output(a)
+    loss = problem.loss(a, F)
+    identity = np.eye(y.size)
     for _ in range(MAX_NEWTON):
-        p = _sigmoid(f)
-        w = np.maximum(p * (1.0 - p), 1e-12)
-        sw = np.sqrt(w)
-        B = eye + sw[:, None] * Kt * sw[None, :]
+        p = _sigmoid(F)
+        h = np.maximum(p * (1.0 - p), 1e-12)
+        roots = np.sqrt(h)
+        A = identity + roots[:, None] * Kt * roots[None, :]
         try:
-            Lc = np.linalg.cholesky(B)
+            factor = np.linalg.cholesky(A)
         except np.linalg.LinAlgError:
-            Lc = np.linalg.cholesky(B + eye * (1e-08 * float(np.trace(B))))
-        bvec = w * f + (y - p)
-        u = np.linalg.solve(Lc.T, np.linalg.solve(Lc, sw * (Kt @ bvec)))
-        a_new = bvec - sw * u
-        t = 1.0
-        accepted = False
-        while t >= 1e-06:
-            cand = a + t * (a_new - a)
-            fc = Kt @ cand
-            oc = _logloss_sum(y, fc) + 0.5 * float(cand @ fc)
-            if oc <= obj:
-                accepted = True
-                break
-            t *= 0.5
-        if not accepted:
+            factor = np.linalg.cholesky(A + identity * (1e-08 * float(np.trace(A))))
+        c = h * F + (y - p)
+        solved = np.linalg.solve(factor.T, np.linalg.solve(factor, roots * (Kt @ c)))
+        moved = _shorten(problem, a, a - (c - roots * solved), loss)
+        if moved is None:
             break
-        dec = obj - oc
-        a, f, obj = (cand, fc, oc)
-        if dec <= 1e-10 * (1.0 + abs(obj)):
+        before = loss
+        a, F, loss = moved
+        if before - loss <= 1e-10 * (1.0 + abs(loss)):
             break
     return a
 
 
-def _dual_ridge(Kt, y, Kv):
-    """Kernel-form ridge with a free intercept (Kt = Q diag(pen)^-1 Q' without it):
-    predicts Kv a + b, where (Kt + I) a + b = y and sum(a) = 0."""
-    n = y.size
-    A = Kt + np.eye(n)
-    try:
-        fac = cho_factor(A, lower=True)
-    except np.linalg.LinAlgError:
-        fac = cho_factor(A + np.eye(n) * (1e-08 * float(np.trace(A)) / n + 1e-10), lower=True)
-    sol = cho_solve(fac, np.column_stack([y, np.ones(n)]))
-    b = float(sol[:, 0].sum()) / max(float(sol[:, 1].sum()), 1e-300)
-    a = sol[:, 0] - b * sol[:, 1]
-    return Kv @ a + b
+def _lowest_point(x, values):
+    """Where a curve is lowest, from its ``values`` at the increasing points ``x``.
 
-
-def _dual_ridge_pen(Kt, y, Kv, pen0):
-    """_dual_ridge, intercept penalised by pen0 (Sherman-Morrison on 1 1' / pen0), as
-    the primal ridge. Kt is overwritten; None if not positive definite."""
-    n = y.size
-    Kt[np.diag_indices_from(Kt)] += 1.0
-    fac, info = dpotrf(Kt, lower=1, clean=0, overwrite_a=1)
-    if info != 0:
-        return None
-    sol = dpotrs(fac, np.column_stack([y, np.ones(n)]), lower=1)[0]
-    b0 = float(sol[:, 0].sum()) / (pen0 + float(sol[:, 1].sum()))
-    return Kv @ (sol[:, 0] - b0 * sol[:, 1]) + b0
-
-
-def _dual_fast(Kt, y, Kv, pen0):
-    n = y.size
-    Kt[np.diag_indices_from(Kt)] += 1.0
-    fac, info = spotrf(Kt.astype(np.float32), lower=1, clean=0, overwrite_a=1)
-    if info != 0:
-        return None
-    B = np.column_stack([y, np.ones(n)])
-    X = spotrs(fac, B.astype(np.float32), lower=1)[0].astype(np.float64)
-    for _ in range(DUAL_REFINE):
-        D = spotrs(fac, (B - Kt @ X).astype(np.float32), lower=1)[0].astype(np.float64)
-        X += D
-        if np.all(np.max(np.abs(D), axis=0) <= 1e-10 * np.max(np.abs(X), axis=0)):
-            b0 = float(X[:, 0].sum()) / (pen0 + float(X[:, 1].sum()))
-            return Kv @ (X[:, 0] - b0 * X[:, 1]) + b0
-    return None
-
-
-def _slope_gram_mm(MM, Ma, Za, Mb, Zb, C=None):
-    """_slope_gram with the membership Gram Ma Mb' given."""
-    G = MM * (Za @ Zb.T)
-    if C is None:
-        return G
-    Aa = Za @ C.T
-    Ab = Zb @ C.T
-    cc = np.sum(C * C, axis=1)
-    return G - Ma * Aa @ Mb.T - Ma @ (Mb * Ab).T + Ma * cc[None, :] @ Mb.T
-
-
-def _curve_opt(xs, tot):
-    """Abscissa of the minimum of a curve known on a grid: the vertex of the parabola
-    through the grid minimum and its two neighbours (an edge minimum stays there)."""
-    i = int(np.argmin(tot))
-    if i == 0 or i == len(tot) - 1:
-        return float(xs[i])
-    x0, x1, x2 = (float(xs[i - 1]), float(xs[i]), float(xs[i + 1]))
-    d1 = (float(tot[i]) - float(tot[i - 1])) / (x1 - x0)
-    d2 = (float(tot[i + 1]) - float(tot[i])) / (x2 - x1)
-    curv = (d2 - d1) / (x2 - x0)
-    if not curv > 0.0:
-        return x1
-    return float(min(max(0.5 * (x0 + x1) - d1 / (2.0 * curv), x0), x2))
-
-
-def _press(Kt, y):
-    """Leave-one-out squared error of the kernel-form ridge fit with a free intercept:
-    G = (Kt + I)^-1, g = G 1, residuals a = G y - b g, b = g'y / 1'g, divided by
-    G_ii - g_i^2 / 1'g."""
-    n = y.size
-    G = np.linalg.inv(Kt + np.eye(n))
-    g = G.sum(axis=1)
-    den = float(g.sum())
-    a = G @ y - float(g @ y) / den * g
-    p = np.diag(G) - g * g / den
-    return float(np.mean((a / np.maximum(p, 1e-09)) ** 2))
-
-
-def _dual_ridge_coef(M, Z, C, y, al, lam, pen0):
-    """Coefficients of the primal ridge on _tsk_design(M, Z, C) with penalties _tsk_pen,
-    from the n x n kernel system (Woodbury); None if not positive definite."""
-    n = y.size
-    Kt = _slope_gram(M, Z, M, Z, C)
-    Kt /= lam
-    Kt += (M @ M.T) / al
-    Kt[np.diag_indices_from(Kt)] += 1.0
-    fac, info = dpotrf(Kt, lower=1, clean=0, overwrite_a=1)
-    if info != 0:
-        return None
-    sol = dpotrs(fac, np.column_stack([y, np.ones(n)]), lower=1)[0]
-    b0 = float(sol[:, 0].sum()) / (pen0 + float(sol[:, 1].sum()))
-    a = sol[:, 0] - b0 * sol[:, 1]
-    Ma = M.T @ a
-    sl = (M * a[:, None]).T @ Z
-    if C is not None:
-        sl -= Ma[:, None] * C
-    return np.concatenate([[b0], Ma / al, sl.ravel() / lam])
-
-
-def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0):
-    """Primal TSK-1 fit of one fold as in stage 4: {col: (loss, predictions)}."""
-    tr, va = fold
-    Mtr, Mva, zs, rs = design
-    f, cen = form
-    K = Mtr.shape[1]
-    dd_ = X.shape[1] * (2 if f == BOTH else 1)
-    if 1 + K + K * dd_ > len(tr):
-        res = _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0)
-        if all(np.all(np.isfinite(v[0])) for v in res.values()):
-            return res
-    alpha = alpha_ratio * len(tr) * h0
-    Ztr = _slope_inputs(X[tr], f, zs, rs)
-    Zva = _slope_inputs(X[va], f, zs, rs)
-    C = _centres(Mtr, Ztr) if cen else None
-    Qtr = _tsk_design(Mtr, Ztr, C)
-    Qva = _tsk_design(Mva, Zva, C)
-    dd = Ztr.shape[1]
-    G = Qtr.T @ Qtr
-    c = Qtr.T @ y[tr]
-    n_s = len(cfg.slope_grid)
-    out = {}
-    for col in cols:
-        a_i, s_i = divmod(col - 1, n_s)
-        th = _ridge_solve(
-            G, c, _tsk_pen(K, dd, alpha * ALPHA_MULT[a_i], cfg.slope_grid[s_i] * len(tr) * h0)
-        )
-        fv = Qva @ th
-        out[col] = (_loss(cfg, y[va], fv), fv)
-    return out
-
-
-def _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0):
-    tr, va = fold
-    Mtr, Mva, zs, rs = design
-    Ztr = _slope_inputs(X[tr], form[0], zs, rs)
-    Zva = _slope_inputs(X[va], form[0], zs, rs)
-    C = _centres(Mtr, Ztr) if form[1] else None
-    MM = Mtr @ Mtr.T
-    MMv = Mva @ Mtr.T
-    S = _slope_gram_mm(MM, Mtr, Ztr, Mtr, Ztr, C)
-    Sv = _slope_gram_mm(MMv, Mva, Zva, Mtr, Ztr, C)
-    alpha = alpha_ratio * len(tr) * h0
-    out = {}
-    for col in cols:
-        a_i, s_i = divmod(col - 1, len(cfg.slope_grid))
-        am = ALPHA_MULT[a_i]
-        lam = cfg.slope_grid[s_i] * len(tr) * h0
-        fv = _dual_ridge_pen(
-            MM / (alpha * am) + S / lam, y[tr], MMv / (alpha * am) + Sv / lam, PEN0
-        )
-        out[col] = (np.inf, fv) if fv is None else (_loss(cfg, y[va], fv), fv)
-    return out
+    This is the lowest point of the parabola through the lowest value and its two neighbours. If the
+    lowest value is the first or the last one, it is its own place.
+    """
+    i = int(np.argmin(values))
+    if i == 0 or i == len(values) - 1:
+        return float(x[i])
+    left, middle, right = (float(point) for point in x[i - 1 : i + 2])
+    slope_left = (float(values[i]) - float(values[i - 1])) / (middle - left)
+    slope_right = (float(values[i + 1]) - float(values[i])) / (right - middle)
+    curvature = (slope_right - slope_left) / (right - left)
+    if not curvature > 0.0:
+        return middle
+    lowest = 0.5 * (left + middle) - slope_left / (2.0 * curvature)
+    return float(min(max(lowest, left), right))
