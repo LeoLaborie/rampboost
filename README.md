@@ -36,7 +36,7 @@ R6  +1.68  IF worst smoothness is high(0.1323..0.1458)
 
 That is the whole model. It classifies 97% of the 143 test rows correctly. Without `max_rules`, it keeps 28 rules and classifies 99% correctly.
 
-On this small dataset a logistic regression does as well or better. The example shows the output, not an advantage, and it is not medical advice.
+Over ten random splits, models with `max_rules=6` average 96.0% and a logistic regression averages 97.4%. The example shows the output, not an advantage, and it is not medical advice.
 
 ## Reading a rule
 
@@ -44,7 +44,7 @@ On this small dataset a logistic regression does as well or better. The example 
 
 Negative points push the score toward the other class. R2 says that a low value of `worst concave points` speaks for "benign".
 
-![The ramp of rule R1 next to a hard cut-off](https://raw.githubusercontent.com/LeoLaborie/rampboost/main/docs/figures/ramp.svg)
+![Points added by rule R1: 0 up to a worst area of 517, then a straight line up to +4.33 at 1087. A hard cut-off would jump from 0 to +4.33 at 802.](https://raw.githubusercontent.com/LeoLaborie/rampboost/main/docs/figures/ramp.svg)
 
 `explain_text` does this arithmetic for one row:
 
@@ -133,7 +133,7 @@ Times depend on the data as much as on its size, and a 5-fold cross-validation t
 
 ## Known limits
 
-- Fit the model on another sample of the same data and most rules will change. Over ten splits of the dataset above, the 6-rule models used 11 different columns, and only one column appeared in all ten. Read the rules as a description of this model, not as facts about the world.
+- Fit the model on another sample of the same data and most rules will change. Over ten splits of the dataset above, the models with `max_rules=6` used 11 different columns, and only one column appeared in all ten. Read the rules as a description of this model, not as facts about the world.
 - Two rules can use the same feature or related features, and a single rule can then point the wrong way. Add up their points before you judge an effect.
 - Probabilities are not recalibrated.
 - There is no support for sample weights, monotonic constraints or prediction intervals.
