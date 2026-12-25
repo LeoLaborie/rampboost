@@ -212,7 +212,7 @@ def _first_line(exported, word):
     if exported["task"] == "regression":
         return f"prediction = {total}"
     threshold = exported["score_threshold"]
-    chance = f" (probability {_sigmoid(threshold):.2g})" if threshold else ""
+    chance = f" (probability {_chance(_sigmoid(threshold))})" if threshold else ""
     return f"score = {total} Above {_number(threshold)}{chance}: class {exported['classes'][1]!r}."
 
 
@@ -349,6 +349,15 @@ def _membership(condition, value):
 
 def _sigmoid(score):
     return 1.0 / (1.0 + math.exp(-min(max(score, -700.0), 700.0)))
+
+
+def _chance(probability):
+    """2 significant digits, or as many as it takes not to round up to 1: 0.26, 0.999."""
+    for count in range(2, 17):
+        text = f"{probability:.{count}g}"
+        if float(text) < 1:
+            break
+    return text
 
 
 def _number(x, ramp_width=None, digits=3):
