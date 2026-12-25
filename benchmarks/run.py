@@ -44,7 +44,7 @@ COST = {
     "ebm": (60, 0.3, 1, 0.5, 0, 4),
     "kumo": (35, 1.2, 0.4, 0.8, 0.04, 5),
     "rampboost-compact": (12, 0.5, 0.4, 0.5, 0.05, 0.1),
-    "rampboost": (70, 0.8, 0.6, 0.5, 0.2, 0.1),
+    "rampboost": (70, 0.8, 0.6, 0.5, 0.3, 0.1),
 }
 
 # Small, wide, long and simulated tables: chosen to find failures and to estimate the time.
