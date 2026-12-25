@@ -179,7 +179,9 @@ def rules_to_text(exported, two_values, had_missing, compact):
     lines = [_first_line(exported, "points" if compact else "value") + _slope_note(rules)]
     lines += _rule_lines(rules, 1, two_values, had_missing)
     count = len(exported["rules"])
-    if count > len(rules):
+    if count == len(rules) + 1:
+        lines.append(f"R{count}: prototype rule, not shown.")
+    elif count > len(rules):
         lines.append(f"R{len(rules) + 1} to R{count}: prototype rules, not shown.")
     if "exp_part" in exported:
         part = exported["exp_part"]
