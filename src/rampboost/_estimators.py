@@ -299,8 +299,10 @@ class RampBoostRegressor(RegressorMixin, _BaseRampBoost):
         Largest number of threads for each linear algebra library during ``fit`` and
         ``predict``. numpy and scipy often use two separate libraries, so values above 1
         can use more cores than ``n_threads``. It can lower their current setting, not
-        raise it. None leaves it as it is. More threads are rarely faster on small data. On
-        macOS with Apple Accelerate, 1 needs macOS 15 or later, and larger values let
+        raise it. The limit applies to the whole Python process while the call runs, so numpy
+        also slows down in the other Python threads. When calls overlap, the limit of the first
+        one applies to all. None sets no limit. More threads are rarely faster on small data.
+        On macOS with Apple Accelerate, 1 needs macOS 15 or later, and larger values let
         Accelerate decide.
     verbose : int, default=0
         If not 0, print progress lines during ``fit``. Results do not change.
@@ -359,9 +361,12 @@ class RampBoostRegressor(RegressorMixin, _BaseRampBoost):
         groups : array-like of shape (n_samples,), default=None
             Group of each row. Rows of one group are never split between the two sides of
             the internal cross-validation. Use it when rows are not independent, such as
-            repeated measurements of the same sample. At least 2 groups are needed. A model
-            that grows past 100 rules (``compact=False`` only) has two steps that use a
-            leave-one-row-out error and ignore groups. ``max_rules=100`` avoids them.
+            repeated measurements of the same sample. At least 2 groups are needed.
+            ``cross_val_score(..., groups=g)`` and ``GridSearchCV.fit(..., groups=g)`` use the
+            groups for their own splits only: see "Repeated measurements" in the guide to pass
+            them on. With ``compact=False``, three steps ignore the groups: the widths of the
+            prototype rules are learned on all rows, and a model that grows past 100 rules has
+            two steps that use a leave-one-row-out error. ``max_rules=100`` avoids these two.
 
         Returns
         -------
@@ -430,8 +435,10 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
         Largest number of threads for each linear algebra library during ``fit`` and
         ``predict``. numpy and scipy often use two separate libraries, so values above 1
         can use more cores than ``n_threads``. It can lower their current setting, not
-        raise it. None leaves it as it is. More threads are rarely faster on small data. On
-        macOS with Apple Accelerate, 1 needs macOS 15 or later, and larger values let
+        raise it. The limit applies to the whole Python process while the call runs, so numpy
+        also slows down in the other Python threads. When calls overlap, the limit of the first
+        one applies to all. None sets no limit. More threads are rarely faster on small data.
+        On macOS with Apple Accelerate, 1 needs macOS 15 or later, and larger values let
         Accelerate decide.
     verbose : int, default=0
         If not 0, print progress lines during ``fit``. Results do not change.
@@ -460,10 +467,15 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
     -----
     Features must be numeric. Missing values (NaN) are accepted, so you do not need to fill
     them in first. For more than two classes, use
-    :class:`~sklearn.multiclass.OneVsRestClassifier`.
+    :class:`~sklearn.multiclass.OneVsRestClassifier`. It compares the scores of the models,
+    so ``threshold`` has no effect there.
 
     With a threshold other than 0.5, ``predict`` no longer returns the most probable
     class. ``predict_proba`` and ``decision_function`` do not depend on the threshold.
+
+    The fit is not symmetric. The number of rules is chosen with more tolerance when the
+    cross-validated F1 score of the second class is below 0.8, so swapping the names of the
+    two classes can give a different model.
 
     Examples
     --------
@@ -510,7 +522,9 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
             Group of each row. Rows of one group are never split between the two sides of
             the internal cross-validation. Use it when rows are not independent, such as
             several visits of the same patient. Each class needs rows in at least 2
-            groups.
+            groups. ``cross_val_score(..., groups=g)`` and ``GridSearchCV.fit(..., groups=g)``
+            use the groups for their own splits only: see "Repeated measurements" in the guide
+            to pass them on.
 
         Returns
         -------

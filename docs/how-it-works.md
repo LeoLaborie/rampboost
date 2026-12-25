@@ -39,7 +39,7 @@ Each new rule changes what the others should say, so all weights are fitted agai
 
 ## Choose the number of rules
 
-`fit` repeats the search inside a cross-validation, for 6 settings (coarse or fine ramps, at most 1, 2 or 3 conditions) and 8 strengths of the penalty. It keeps the smallest number of rules whose held-out error is within 1% of the lowest. For a classifier with a weak F1 score, the margin is one standard error instead. Then it searches again on all rows with these choices.
+`fit` repeats the search inside a cross-validation, for 6 settings (coarse or fine ramps, at most 1, 2 or 3 conditions) and 8 strengths of the penalty. It keeps the smallest number of rules whose held-out error is within 1% of the lowest. For a classifier, the margin is one standard error instead if the held-out F1 score of the second class is below 0.8. Swapping the two classes can therefore change the number of rules. Then it searches again on all rows with these choices.
 
 ## Improve the rules
 
@@ -57,13 +57,23 @@ The first three additions are kept only if they lower the held-out error by a se
 - Linear formulas: a rule can add `w_k + sum of v_kj * z_j` instead of `w_k`, where the `z_j` are the columns, their ranks, or both. Rules that end with a linear formula come from Takagi and Sugeno [5]; Sugeno and Kang [6] studied how to choose the structure of such a model. Fitting the weights by least squares while a gradient method moves the conditions is also the idea of ANFIS [7].
 - Longer models, in regression: if the cross-validation asks for 80 rules or more out of 100, the search goes on up to 200, with one more condition allowed per rule.
 - A model of the logarithm of the target, in regressions with positive targets that did not take the longer model. It is mixed with the first model or replaces it.
-- A Gaussian process, in regressions that did not take the longer model. It predicts a row from its similarity to training rows [8]. Similarity is a product of bell curves, one per column, so each of its reference rows (at most 100) can be written as a fuzzy rule [9]: `IF the row is near this training row`, followed by a linear formula. Its share of the prediction, at most one half, comes from a least-squares fit on held-out predictions with weights that cannot be negative, as in stacked regressions [10].
+- A Gaussian process, in regressions that did not take the longer model. It predicts a row from its similarity to training rows [8], with the approximation called subset of regressors [11]. Similarity is a product of bell curves, one per column, so each of its reference rows (at most 100) can be written as a fuzzy rule [9]: `IF the row is near this training row`, followed by a linear formula. Its share of the prediction, at most one half, comes from a least-squares fit on held-out predictions with weights that cannot be negative, as in stacked regressions [10].
 
 One target far larger than the others can decide the weights of the last two parts alone, and make all predictions many times too large. If the model then predicts its own training rows clearly worse than their mean does, `fit` gives a warning and keeps one part only: the rules or the model of the logarithm.
 
+## Choose the threshold
+
+This step is only for `threshold="f1_macro"`, when the held-out F1 score of one of the two classes is below 0.8. A logistic regression turns the held-out scores into probabilities [12]. The threshold with the best expected macro F1 under these probabilities is kept [13].
+
 ## Cross-validation and groups
 
-With `groups`, no fold of the cross-validation separates rows of one group. Two steps ignore the groups, both in regression models that grow past 100 rules. There, the search uses leave-one-row-out errors (the error on each row for weights fitted without it), and so does the choice of the penalty on the linear formulas. `max_rules=100` avoids both steps.
+With `groups`, no fold of the cross-validation separates rows of one group. Three steps of full-mode regression ignore the groups:
+
+- The widths of the bell curves of the Gaussian process are learned on all rows, before the cross-validation judges it. They have seen the held-out groups, so its error can be a little too low.
+- Past 100 rules, the search uses leave-one-row-out errors: the error on each row for weights fitted without it.
+- Past 100 rules, so does the choice of the penalty on the linear formulas.
+
+`max_rules=100` avoids the last two.
 
 ## Words
 
@@ -96,3 +106,6 @@ Other methods and packages:
 8. Rasmussen and Williams (2006). [Gaussian Processes for Machine Learning](http://gaussianprocess.org/gpml/). MIT Press.
 9. Hunt, Haas and Murray-Smith (1996). [Extending the Functional Equivalence of Radial Basis Function Networks and Fuzzy Inference Systems](https://doi.org/10.1109/72.501735). IEEE Transactions on Neural Networks 7(3).
 10. Breiman (1996). [Stacked Regressions](https://doi.org/10.1007/BF00117832). Machine Learning 24.
+11. Quiñonero-Candela and Rasmussen (2005). [A Unifying View of Sparse Approximate Gaussian Process Regression](https://jmlr.org/papers/v6/quinonero-candela05a.html). Journal of Machine Learning Research 6.
+12. Platt (2000). [Probabilities for SV Machines](https://doi.org/10.7551/mitpress/1113.003.0008). In Advances in Large Margin Classifiers, MIT Press.
+13. Nan, Chai, Lee and Chieu (2012). [Optimizing F-Measure: A Tale of Two Approaches](https://arxiv.org/abs/1206.4625). ICML.

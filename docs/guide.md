@@ -232,7 +232,7 @@ R2  +3.76  IF hue is low(1.131..1.331) AND proline is high(596..784)
 R3  +3.05  IF flavanoids is high(1.29..2.25) AND proline is high(544..922)
 ```
 
-In this text, "class 1" means "this class" and class 0 is all the others.
+In this text, "class 1" means "this class" and class 0 is all the others. `OneVsRestClassifier` compares the scores of the models, so `threshold` has no effect there.
 
 ## Repeated measurements
 
@@ -293,7 +293,7 @@ print(search.best_params_)
 {'max_rules': 2}
 ```
 
-A full regression model that grows past 100 rules has two steps that ignore `groups` ([which ones](how-it-works.md#cross-validation-and-groups)). `max_rules=100` avoids them.
+Three steps of a full regression model ignore `groups` ([which ones](how-it-works.md#cross-validation-and-groups)). `max_rules=100` avoids two of them, and `compact=True` all three.
 
 ## Missing values
 
@@ -500,6 +500,7 @@ RampBoostRegressor(compact=True, max_rules=6, verbose=1).fit(X_diabetes, y_diabe
 - The longest step is usually the cross-validation at the start or, in full-mode regression, the last step, which learns the prototype rules. A lower `max_rules` shortens both.
 - Columns cost time too, and each category adds one. `OneHotEncoder(min_frequency=20)` groups the rare ones.
 - More threads help little on small data, and can make `fit` slower. To use all cores, run several fits at once, with `cross_val_score(..., n_jobs=-1)`.
+- Do not call `fit` in a thread of a program that is busy in Python, such as a web server. Python runs one thread at a time, so `fit` can take 20 times longer. Use a separate process.
 - Ctrl-C stops `fit` and loses the model, including the one from an earlier `fit` of the same object.
 
 ## What the rules do not say
@@ -516,7 +517,7 @@ RampBoostRegressor(compact=True, max_rules=6, verbose=1).fit(X_diabetes, y_diabe
 | `max_rules` | `None` | Largest number of rules, all kinds included. 1 to 30 with `compact=True`, else 1 to 200 for regression and 1 to 100 for classification. `None` means the largest allowed value |
 | `threshold` | `0.5` | Classifier only. A number between 0 and 1, or `"f1_macro"`. Changes `predict`, not the scores or probabilities |
 | `random_state` | `0` | Seed of the internal cross-validation. `None` gives a new seed at each `fit` |
-| `n_threads` | `1` | Largest number of threads for each linear algebra library, in `fit` and `predict`. numpy and scipy often bring one library each, so values above 1 can use more cores than that. It can lower the current setting, never raise it. `None` leaves the setting as it is |
+| `n_threads` | `1` | Largest number of threads for each linear algebra library, in `fit` and `predict`. numpy and scipy often bring one library each, so values above 1 can use more cores than that. It can lower the current setting, never raise it. The limit applies to the whole Python process while the call runs, and calls that overlap share the limit of the first one. `None` sets no limit |
 | `verbose` | `0` | Any other value prints progress. The model does not change |
 
 The same data in the same row order, with the same settings, seed, library versions and machine, give the same model.
