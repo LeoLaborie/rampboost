@@ -11,13 +11,13 @@ import multiprocessing
 import os
 import resource
 import statistics
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
-from importlib.metadata import version
 
 import pandas as pd
-from models import MODELS, fit_ebm, fit_rampboost
+from models import fit_ebm, fit_rampboost, model_version
 from run import GB, HERE, ONE_THREAD, read_rows, write_rows
 from sklearn.datasets import make_classification, make_friedman1
 from sklearn.model_selection import train_test_split
@@ -78,6 +78,7 @@ FITS = {
 def one_fit(data, model):
     """Runs in its own process: seconds, peak memory in GB, shape of the data."""
     X, y, task = DATA[data]()
+    FITS[model](X[:100], y[:100], task)  # imports the package, which is not training time
     start = time.perf_counter()
     FITS[model](X, y, task)
     seconds = time.perf_counter() - start
@@ -98,7 +99,7 @@ def measure(data, model):
         "rows": shapes[0][0],
         "columns": shapes[0][1],
         "model": model,
-        "version": version(MODELS[model][1]),
+        "version": model_version(model),
         "seconds": f"{statistics.median(seconds):.2f}",
         "peak_gb": f"{max(peaks):.2f}",
         "runs": len(runs),
@@ -112,6 +113,8 @@ def main():
     os.environ.update(ONE_THREAD)
     path = HERE / "results" / "timing.csv"
     rows = read_rows(path)
+    if any(row["version"] != model_version(row["model"]) for row in rows):
+        sys.exit(f"{path} has lines by another version. Delete them first.")
     done = {(row["data"], row["model"]) for row in rows}
     for data in names:
         for model in ["rampboost"] if data in MEMORY_ONLY else FITS:

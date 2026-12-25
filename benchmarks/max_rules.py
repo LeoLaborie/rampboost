@@ -2,6 +2,7 @@
 
 import statistics
 
+from models import model_version
 from run import HERE, write_rows
 from sklearn.datasets import (
     load_breast_cancer,
@@ -48,10 +49,12 @@ def mean_score(X, y, max_rules):
 
 
 def main():
+    compact = {"model": "rampboost-compact", "version": model_version("rampboost-compact")}
     rows = []
     for data, (X, y) in load_data().items():
         for max_rules in (3, 6, 10, 30):
-            rows.append({"data": data, "max_rules": max_rules} | mean_score(X, y, max_rules))
+            row = {"data": data, "max_rules": max_rules} | mean_score(X, y, max_rules) | compact
+            rows.append(row)
             print(*rows[-1].values(), flush=True)
     write_rows(HERE / "results" / "max_rules.csv", list(rows[0]), rows)
 
