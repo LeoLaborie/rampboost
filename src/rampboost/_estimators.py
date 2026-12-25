@@ -135,7 +135,7 @@ class _BaseRampBoost(BaseEstimator):
                 f"explain_text() explains one row at a time, got {len(checked)}. Pass a single "
                 "row, for example X.iloc[[0]] or X[:1]."
             )
-        predicted = self.predict(X).tolist()[0]
+        predicted = _plain_labels(self.predict(X))[0]
         return row_to_text(
             self.export_rules(), checked[0], self._two_values, self._had_missing, predicted
         )
@@ -561,10 +561,9 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
         return self.classes_[above.astype(int)]
 
     def _task_header(self):
-        labels = self.classes_.tolist()
         return {
             "task": "binary",
-            "classes": [c if isinstance(c, int | float | str) else str(c) for c in labels],
+            "classes": _plain_labels(self.classes_),
             "score_threshold": self._score_threshold,
         }
 
@@ -639,7 +638,7 @@ def _two_classes(y):
     """The two sorted class labels, and the position (0 or 1) of each row's label."""
     check_classification_targets(y)
     classes, codes = np.unique(y, return_inverse=True)
-    labels = classes.tolist()
+    labels = _plain_labels(classes)
     if len(labels) > 2:
         raise ValueError(
             f"Only binary classification is supported, and y has {len(labels)} classes. Train "
@@ -659,6 +658,13 @@ def _two_classes(y):
             stacklevel=3,
         )
     return classes, codes
+
+
+def _plain_labels(labels):
+    """Class labels as numbers or text, which JSON accepts."""
+    if labels.dtype.kind in "mM":  # tolist() turns some dates into integers
+        labels = labels.astype(str)
+    return [c if isinstance(c, int | float | str) else str(c) for c in labels.tolist()]
 
 
 def _warn_about_scale(y):
