@@ -201,8 +201,15 @@ def test_condition_on_a_missing_value():
 
 @pytest.mark.parametrize(
     ("name", "text"),
-    [("weight\n(kg)", "weight (kg)"), ("a\t b", "a b"), ("", "''"), (" ", "' '")],
-    ids=["line break", "tab", "empty", "space"],
+    [
+        ("weight (kg)", "weight (kg)"),
+        ("weight\n(kg)", r"'weight\n(kg)'"),
+        ("a\t b", r"'a\t b'"),
+        ("a ", "'a '"),
+        ("", "''"),
+        (" ", "' '"),
+    ],
+    ids=["plain", "line break", "tab", "space at the end", "empty", "space"],
 )
 def test_column_name_stays_on_one_line_and_visible(name, text):
     exported = regression(rule(2.0, ramp(name, "high", 0, 2)), names=[name])

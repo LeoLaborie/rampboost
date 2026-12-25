@@ -255,8 +255,9 @@ def _condition_text(condition, two_values, had_missing):
 
 
 def _one_line(name):
-    """A column name without line breaks, which would cut a rule in two. Quoted if blank."""
-    return " ".join(name.split()) or repr(name)
+    """A column name on one line. Quoted if it is empty, or if it has spaces that are hard to see:
+    "age" and "age " can be two columns."""
+    return name if name and name == " ".join(name.split()) else repr(name)
 
 
 def _only_value(condition, two_values):
