@@ -208,12 +208,19 @@ def _is_prototype(rule):
 
 def _first_line(exported, word):
     """How to add up the rules and, for two classes, how to read the score."""
-    total = f"{_unsigned(exported['intercept'], _error(exported))} + the {word} of each rule."
+    total = f"{_start(exported).removeprefix('+')} + the {word} of each rule."
     if exported["task"] == "regression":
         return f"prediction = {total}"
     threshold = exported["score_threshold"]
     chance = f" (probability {_chance(_sigmoid(threshold))})" if threshold else ""
     return f"score = {total} Above {_number(threshold)}{chance}: class {exported['classes'][1]!r}."
+
+
+def _start(exported):
+    """The starting value. In a regression model without rules, it is also the prediction, so it
+    has as many digits."""
+    alone = exported["task"] == "regression" and not exported["rules"]
+    return _points(exported["intercept"], _error(exported), digits=4 if alone else 3)
 
 
 def _slope_note(rules):
@@ -291,7 +298,7 @@ def row_to_text(exported, x, two_values, had_missing, predicted):
     active.sort(key=lambda item: -abs(item[0]))
 
     total = exported["intercept"] + math.fsum(points for points, *_ in active)
-    start = _points(exported["intercept"], _error(exported))
+    start = _start(exported)
     label_width = max(len("start"), len(f"R{len(exported['rules'])}"))
     points_width = max(map(len, [start, *(_points(points) for points, *_ in active)]))
     lines = [

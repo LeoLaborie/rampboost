@@ -287,8 +287,8 @@ def test_rules_of_the_exponential_part_continue_the_numbers():
 
 
 def test_model_without_rules_says_why():
-    assert rule_lines(regression(intercept=-0.1692)) == [
-        "prediction = -0.169 + the points of each rule.",
+    assert rule_lines(regression(intercept=-0.16923)) == [
+        "prediction = -0.1692 + the points of each rule.",
         "No rule: the target is constant, no column varies enough, or none helps.",
     ]
 
@@ -335,6 +335,21 @@ def test_explanation_of_a_row_that_meets_no_rule():
         "prediction 1.000",
         "start  +1.00",
         "No rule applies to this row: the result is the starting value.",
+    ]
+
+
+def test_start_of_a_model_without_rules_equals_its_outcome():
+    row = [0.0, 0.0, 0.0]
+    last = "No rule applies to this row: the result is the starting value."
+    assert explanation(regression(intercept=293.1531), row) == [
+        "prediction 293.2",
+        "start  +293.2",
+        last,
+    ]
+    assert explanation(classification(intercept=0.43612), row, predicted="yes") == [
+        "score +0.436, probability of class 'yes' 0.61, predicted class 'yes'",
+        "start  +0.436",
+        last,
     ]
 
 
