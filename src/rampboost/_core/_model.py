@@ -23,22 +23,9 @@ from ._conclusions import (
 from ._config import (
     ALPHA_GEN,
     ALPHA_GRID,
-    BAR_REJ,
-    BEAM,
     BIG_REG_ROWS,
     BIG_ROWS,
-    COARSE,
     COMPACT_TOL,
-    ES_CAP,
-    ES_KMIN,
-    ES_MEM,
-    ES_MEM_REG,
-    ES_TREND,
-    ES_WIN,
-    EXT_DEPTH_ADD,
-    EXT_TOL,
-    EXT_TRIGGER,
-    EXT_WIN,
     EXTRAP_MIN,
     EXTRAP_REPS,
     GP_FOLD_ITER,
@@ -54,35 +41,23 @@ from ._config import (
     LOG_CLIP,
     LOG_TOL,
     LOG_WIN,
-    MAX_COND,
     MISSING,
     NUMERICAL_ERRORS,
     PEN0,
     PRESS_STEP,
     RAW,
-    REFINE_ROUNDS,
     REFINE_TOL,
     REFINE_WIN,
-    SE_MULT,
-    SELECT_TOL,
-    VOCABS,
     _counted,
 )
-from ._greedy import _depths, _grow, _new_rules
+from ._greedy import _depths, _grow
 from ._grow import (
-    _DepthFamily,
-    _family_steps,
-    _grow_inc,
-    _grow_lean,
     _grow_steps,
-    _PathState,
-    _replay_steps,
     _swap,
 )
-from ._hat import _big_hb, _hat_design, _lean_context
+from ._hat import _big_hb, _hat_design
 from ._kernel import _gp_fit, _gp_stats, _gp_values
 from ._labels import (
-    _build_labels,
     _cond_data,
     _cond_design,
     _cond_mu,
@@ -91,25 +66,16 @@ from ._labels import (
     _label_values,
     _layout,
     _rule_matrix,
-    _rule_rows,
 )
 from ._linalg import _gemm_tile, _ridge_solve
-from ._loss import _bias0, _f1, _f1_threshold, _refit
+from ._loss import _bias0, _f1_threshold, _refit
+from ._paths import _extend
+from ._race import _cross_validate
 from ._refine import _refine_path, _refined_loss
 from ._rulebase import _compact, _compact_values
 from ._slopes import _SlopeSelector
-from ._trackers import (
-    _copy_fold,
-    _FastPaths,
-    _LeanPaths,
-    _LogitPaths,
-    _RegPath,
-    _sure_all_gt,
-    _sure_argmin,
-    _sure_select,
-    _Unsure,
-)
-from ._validation import _folds, _heldout_loss, _lean_setup, _oof_paths, _oof_pipeline, _path_losses
+from ._training import _Choices, _Training
+from ._validation import _folds, _heldout_loss, _oof_pipeline
 
 
 class _RuleBooster:
@@ -136,487 +102,7 @@ class _RuleBooster:
         self.gp_ = None
         self.gp_w_ = (1.0, 0.0)
         self.coof_ = None
-        self.s1_decide_ = None
-        self.s1_run_ = None
         self.big_reg_ = False
-
-    def _stage1_reg(self, X, Pv, var_v, members, specs, configs, folds, y, h0):
-        """Regression stage 1 with an early stop (module docstring): the fold paths of all
-        configurations grow in step, their held-out losses tracked by _RegPath. Returns the
-        exact prefix losses (+inf past a stop), the paths and more(ci, k), which grows a
-        stopped configuration on to k rules and sets its exact losses."""
-        nf, nc, na = (len(folds), len(configs), len(ALPHA_GRID))
-        est = np.full((nf, nc, self.cfg.max_rules, na), np.inf)
-        paths = [[[] for _ in configs] for _ in folds]
-        gens, rps = ({}, {})
-        for fi, (tr, va) in enumerate(folds):
-            ctxs = {}
-            scale = len(tr) * h0
-            for ci, (v, dpt) in enumerate(configs):
-                if v not in ctxs:
-                    ctxs[v] = self._rctx(X[tr], Pv[v][tr], var_v[v], members[v], specs)
-                gens[fi, ci] = _new_rules(
-                    self.cfg,
-                    ctxs[v],
-                    y[tr],
-                    [dpt] * self.cfg.max_rules,
-                    ALPHA_GEN * scale,
-                    track_novelty=True,
-                )
-                rps[fi, ci] = _RegPath(self.cfg, y[tr], y[va], [ar * scale for ar in ALPHA_GRID])
-        alive = np.ones((nc, nf), dtype=bool)
-        done = [0] * nc
-        stopped = [False] * nc
-
-        def advance(ci, track=True):
-            k = done[ci]
-            v = configs[ci][0]
-            for fi, (tr, va) in enumerate(folds):
-                rule = next(gens[fi, ci], None) if alive[ci, fi] else None
-                if rule is None:
-                    alive[ci, fi] = False
-                else:
-                    paths[fi][ci].append(rule)
-                if not track:
-                    continue
-                if rule is not None:
-                    col = _rule_matrix(Pv[v], [rule])[:, 0]
-                    est[fi, ci, k] = rps[fi, ci].add(col[tr], col[va])
-                else:
-                    est[fi, ci, k] = est[fi, ci, k - 1] if k else rps[fi, ci].base
-            done[ci] = k + 1
-
-        def stop_now(ci):
-            kk = done[ci]
-            if kk < ES_KMIN or kk <= ES_WIN or kk >= self.cfg.max_rules or (not alive[ci].any()):
-                return False
-            tot = est.sum(axis=0)
-            c0, k0, a0 = np.unravel_index(int(np.argmin(tot)), tot.shape)
-            b = float(tot[c0, k0, a0])
-            se = math.sqrt(nf) * float(np.std(est[:, c0, k0, a0], ddof=1))
-            Lc = est[:, ci, :kk].sum(axis=0)
-            last = Lc[kk - ES_WIN :]
-            left = self.cfg.max_rules - kk
-            fall = np.fmax((Lc[kk - ES_WIN - 1] - Lc[kk - 1]) / ES_WIN, 0.0)
-            thr = b + max(se, b * SELECT_TOL)
-            if np.all(last > thr) and np.all(Lc[kk - 1] - fall * left > thr):
-                return True
-            if nc == 1:
-                return False
-            thr = b + max(min(se, ES_CAP * b), b * SELECT_TOL)
-            if not np.all(last > thr):
-                return False
-            for w in range(1, ES_TREND):
-                lo = kk - 1 - (w + 1) * ES_WIN
-                if lo < 0:
-                    break
-                fall = np.fmax(fall, (Lc[lo] - Lc[lo + ES_WIN]) / ES_WIN)
-            return bool(np.all(Lc[kk - 1] - fall * left > thr))
-
-        for k in range(1, self.cfg.max_rules + 1):
-            live = [ci for ci in range(nc) if not stopped[ci] and done[ci] < self.cfg.max_rules]
-            if not live:
-                break
-            for ci in live:
-                advance(ci)
-            for ci in live:
-                stopped[ci] = stop_now(ci)
-            if k % 10 == 0:
-                self.cfg.monitor.step(f"rule paths: {k} rules")
-        while True:
-            redo = [
-                ci
-                for ci in range(nc)
-                if done[ci] < self.cfg.max_rules and alive[ci].any() and (not stop_now(ci))
-            ]
-            if not redo:
-                break
-            for ci in redo:
-                while done[ci] < self.cfg.max_rules and alive[ci].any():
-                    advance(ci)
-                    if stop_now(ci):
-                        break
-        rps.clear()
-        loss = np.zeros((nc, self.cfg.max_rules, na))
-        loss_f = np.zeros((nf, nc, self.cfg.max_rules, na))
-
-        def exact(ci):
-            acc = np.zeros((self.cfg.max_rules, na))
-            for fi, (tr, va) in enumerate(folds):
-                R = _rule_matrix(Pv[configs[ci][0]], paths[fi][ci])
-                lf = _path_losses(self.cfg, R[tr], y[tr], R[va], y[va], len(tr) * h0)
-                if alive[ci, fi] and done[ci] < self.cfg.max_rules:
-                    lf[done[ci] :] = np.inf
-                loss_f[fi, ci] = lf
-                acc += lf
-            loss[ci] = acc
-
-        for ci in range(nc):
-            exact(ci)
-
-        def more(ci, k):
-            k = min(int(k), self.cfg.max_rules)
-            if done[ci] >= k or not alive[ci].any():
-                return False
-            while done[ci] < k and alive[ci].any():
-                advance(ci, False)
-            exact(ci)
-            return True
-
-        return (loss, loss_f, paths, more)
-
-    def _stage1_binary(
-        self, X, Pv, var_v, configs, folds, y, h0, spec_v, fast=False, lean=None, replay=None
-    ):
-        """Binary stage 1: fold paths grown in step; a configuration stops once every
-        ridge's pooled loss (and trend) stayed over best + one SE for ES_WIN rules.
-        fast: bounded losses (else _Unsure). lean: _lean_setup. replay: (generators,
-        paths, families) of an interrupted run, whose rules are taken again (the paths
-        do not depend on the losses)."""
-        nf, nc, na = (len(folds), len(configs), len(ALPHA_GRID))
-        loss_f = np.full((nf, nc, self.cfg.max_rules, na), np.inf)
-        err_f = np.zeros((nf, nc, self.cfg.max_rules, na)) if fast else None
-        paths = [[[] for _ in configs] for _ in folds]
-        gens = {}
-        fams = {}
-        alphas = [[ar * (len(tr) * h0) for ar in ALPHA_GRID] for tr, _ in folds]
-        if lean is not None:
-            lps = [_LeanPaths(folds, y, alphas, self.cfg.max_rules) for _ in configs]
-        if replay is not None:
-            gens_old, paths_old, fams = replay
-            gens = {
-                (fi, ci): _replay_steps(paths_old[fi][ci], gens_old[fi, ci])
-                for fi in range(nf)
-                for ci in range(nc)
-            }
-        self.s1_run_ = (gens, paths, fams) if lean is None else None
-        for fi, (tr, _) in enumerate(folds if replay is None else []):
-            scale = len(tr) * h0
-            ctxs, hbs, cbs = ({}, {}, {})
-            for ci, (v, dpt) in enumerate(configs):
-                if lean is not None:
-                    if v not in ctxs:
-                        ctxs[v], hbs[v] = _lean_context(
-                            self.cfg, lean[v][0], lean[v][1], tr, var_v[v]
-                        )
-                    gens[fi, ci] = _grow_lean(
-                        self.cfg,
-                        ctxs[v],
-                        y[tr],
-                        dpt,
-                        self.cfg.max_rules,
-                        ALPHA_GEN * scale,
-                        hbs[v],
-                        lps[ci].store(fi, len(tr)),
-                    )
-                    continue
-                if v not in ctxs:
-                    ctxs[v] = _context(self.cfg, Pv[v][tr], var_v[v])
-                    hbs[v] = _hat_design(X[tr], ctxs[v][0], spec_v[v])
-                    cbs[v] = None
-                    if hbs[v] is not None and hbs[v][0].shape[1] > HATS_MAX * len(spec_v[v]):
-                        if hbs[v][0].shape[1] <= BAR_REJ * len(spec_v[v]):
-                            cbs[v] = hbs[v]
-                        hbs[v] = None
-                if (fi, v) not in fams:
-                    fams[fi, v] = _DepthFamily(
-                        _PathState(
-                            self,
-                            ctxs[v],
-                            y[tr],
-                            self.cfg.max_rules,
-                            ALPHA_GEN * scale,
-                            hbs[v],
-                            cbs[v],
-                        ),
-                        [c[1] for c in configs if c[0] == v],
-                    )
-                gens[fi, ci] = _family_steps(fams[fi, v], dpt)
-        if lean is None:
-            lps = [
-                (_FastPaths if fast else _LogitPaths)(folds, y, alphas, self.cfg.max_rules)
-                for _ in configs
-            ]
-
-        def wanted(cis):
-            for (fi, v), fam in fams.items():
-                fam.want = {configs[c][1] for c in cis if configs[c][0] == v and alive[c, fi]}
-
-        pair = {}
-        if fams and lean is None and (replay is None):
-            for ci, (v, dpt) in enumerate(configs):
-                if dpt == 2 and (v, 3) in configs:
-                    pair[ci] = configs.index((v, 3))
-        mate = {c3: c2 for c2, c3 in pair.items()}
-        stale = {c2: np.ones(nf, dtype=bool) for c2 in pair}
-        took = {c2: np.zeros(nf, dtype=bool) for c2 in pair}
-        took_k = {c2: -1 for c2 in pair}
-        alive = np.ones((nc, nf), dtype=bool)
-        done = [0] * nc
-        stopped = [False] * nc
-        fine = np.zeros((nc, self.cfg.max_rules, na), dtype=bool) if fast else None
-        state = {"best": None}
-
-        def refine_cells(mask):
-            for ci, kq, ai in zip(*np.nonzero(mask)):
-                ci, kq, ai = (int(ci), int(kq), int(ai))
-                for fi in range(nf):
-                    lp = lps[ci]
-                    if ci in pair and stale[ci][fi]:
-                        lp = lps[pair[ci]]
-                    n_r = len(paths[fi][ci])
-                    if n_r == 0 or kq >= done[ci]:
-                        continue
-                    kr = min(kq + 1, n_r)
-                    if kr > len(lp.hist):
-                        raise _Unsure
-                    out = lp.refine(fi, ai, kr)
-                    if out is None:
-                        raise _Unsure
-                    k_end = done[ci] if kr == n_r and n_r < done[ci] else kq + 1
-                    loss_f[fi, ci, kr - 1 : k_end, ai] = out[0]
-                    err_f[fi, ci, kr - 1 : k_end, ai] = out[1]
-                fine[ci, kq, ai] = True
-
-        def decide(fn):
-            if not fast:
-                return fn()
-            for _ in range(REFINE_ROUNDS):
-                try:
-                    return fn()
-                except _Unsure as u:
-                    if u.mask is None:
-                        raise
-                    todo = u.mask & ~fine
-                    if not todo.any():
-                        raise
-                    refine_cells(todo)
-            return fn()
-
-        def advance(ci):
-            k = done[ci]
-            v = configs[ci][0]
-            lp = lps[ci]
-            ctr = np.zeros((nf, lp.Q.shape[1]))
-            cva = np.zeros((nf, lp.Qv.shape[1]))
-            for fi, (tr, va) in enumerate(folds):
-                rule = next(gens[fi, ci], None) if alive[ci, fi] else None
-                if rule is not None:
-                    paths[fi][ci].append(rule)
-                    if lean is not None:
-                        cva[fi, : len(va)] = _rule_rows(lean[v][0], rule, va)
-                        continue
-                    col = _rule_matrix(Pv[v], [rule])[:, 0]
-                    ctr[fi, : len(tr)] = col[tr]
-                    cva[fi, : len(va)] = col[va]
-                else:
-                    alive[ci, fi] = False
-            if lean is not None:
-                lp.need(k + 2)
-                ctr = lp.Q[:, :, k + 1]
-            act = alive[ci]
-            if ci in pair:
-                c3, st, tk = (pair[ci], stale[ci], took[ci])
-                for fi in range(nf):
-                    fam = fams[fi, v]
-                    s2 = fam.of.get(2)
-                    tk[fi] = bool(
-                        alive[ci, fi]
-                        and s2 is not None
-                        and (fam.of.get(3) is s2)
-                        and (3 in fam.pend)
-                    )
-                    if st[fi] and (not tk[fi]):
-                        _copy_fold(lps[c3], lp, fi)
-                        st[fi] = False
-                took_k[ci] = k
-                act = alive[ci] & ~(st & tk)
-            elif ci in mate:
-                c2 = mate[ci]
-                st = stale[c2]
-                with_us = took[c2] if took_k[c2] == k and done[c2] == k + 1 else None
-                for fi in range(nf):
-                    if st[fi] and (with_us is None or not with_us[fi]):
-                        _copy_fold(lp, lps[c2], fi)
-                        st[fi] = False
-            out = lp.add(ctr, cva, act) if alive[ci].any() else None
-            if fast and out is not None:
-                out, oe = out
-                if lp.bad:
-                    raise _Unsure
-            for fi in range(nf):
-                if alive[ci, fi]:
-                    if out is not None:
-                        loss_f[fi, ci, k] = out[fi]
-                        if fast:
-                            err_f[fi, ci, k] = oe[fi]
-                else:
-                    loss_f[fi, ci, k] = loss_f[fi, ci, k - 1] if k > 0 else lp.base[fi]
-                    if fast and k > 0:
-                        err_f[fi, ci, k] = err_f[fi, ci, k - 1]
-            if ci in mate:
-                c2 = mate[ci]
-                for fi in np.flatnonzero(stale[c2]).tolist():
-                    loss_f[fi, c2, k] = loss_f[fi, ci, k]
-                    if fast:
-                        err_f[fi, c2, k] = err_f[fi, ci, k]
-            done[ci] = k + 1
-
-        def bar():
-            tot = loss_f.sum(axis=0)
-            c0, k0, a0 = np.unravel_index(int(np.argmin(tot)), tot.shape)
-            b = float(tot[c0, k0, a0])
-            se = math.sqrt(nf) * float(np.std(loss_f[:, c0, k0, a0], ddof=1))
-            if not fast:
-                return b + max(se, b * SELECT_TOL)
-            et = err_f.sum(axis=0)
-            _sure_argmin(tot, et, (c0, k0, a0))
-            eb = float(et[c0, k0, a0])
-            ese = math.sqrt(nf) * float(np.linalg.norm(err_f[:, c0, k0, a0])) / math.sqrt(nf - 1)
-            state["best"] = (int(c0), int(k0), int(a0))
-            return (b + max(se, b * SELECT_TOL), eb + ese + SELECT_TOL * eb)
-
-        def can_stop(ci, thr):
-            kk = done[ci]
-            if kk < ES_KMIN or kk <= ES_WIN or kk >= self.cfg.max_rules:
-                return False
-            Lc = loss_f[:, ci, :kk].sum(axis=0)
-            if not fast:
-                if not np.all(Lc[kk - ES_WIN :] > thr):
-                    return False
-                slope = np.fmax((Lc[kk - ES_WIN - 1] - Lc[kk - 1]) / ES_WIN, 0.0)
-                return bool(np.all(Lc[kk - 1] - slope * (self.cfg.max_rules - kk) > thr))
-            thr, et = thr
-            Ec = err_f[:, ci, :kk].sum(axis=0)
-
-            def open_cells(rows, cols):
-                mask = np.zeros((nc, self.cfg.max_rules, na), dtype=bool)
-                for r_ in rows:
-                    mask[ci, r_] = cols
-                if state["best"] is not None:
-                    mask[state["best"]] = True
-                return _Unsure(mask)
-
-            try:
-                if not _sure_all_gt(Lc[kk - ES_WIN :], Ec[kk - ES_WIN :], thr, et):
-                    return False
-            except _Unsure as u:
-                if u.mask is None:
-                    raise
-                mask = np.zeros((nc, self.cfg.max_rules, na), dtype=bool)
-                mask[ci, kk - ES_WIN : kk] = u.mask
-                if state["best"] is not None:
-                    mask[state["best"]] = True
-                raise _Unsure(mask) from None
-            slope = np.fmax((Lc[kk - ES_WIN - 1] - Lc[kk - 1]) / ES_WIN, 0.0)
-            es = (Ec[kk - ES_WIN - 1] + Ec[kk - 1]) / ES_WIN
-            try:
-                return _sure_all_gt(
-                    Lc[kk - 1] - slope * (self.cfg.max_rules - kk),
-                    Ec[kk - 1] + es * (self.cfg.max_rules - kk),
-                    thr,
-                    et,
-                )
-            except _Unsure as u:
-                if u.mask is None:
-                    raise
-                raise open_cells((kk - 1, kk - ES_WIN - 1), u.mask) from None
-
-        def stop_now(ci):
-            return decide(lambda: can_stop(ci, decide(bar)))
-
-        for k in range(1, self.cfg.max_rules + 1):
-            live = [ci for ci in range(nc) if not stopped[ci] and done[ci] < self.cfg.max_rules]
-            if not live:
-                break
-            wanted(live)
-            for ci in live:
-                advance(ci)
-            for ci in live:
-                stopped[ci] = stop_now(ci)
-            if k % 10 == 0:
-                self.cfg.monitor.step(f"rule paths: {k} rules")
-        while True:
-            redo = [ci for ci in range(nc) if done[ci] < self.cfg.max_rules and (not stop_now(ci))]
-            if not redo:
-                break
-            for ci in redo:
-                while done[ci] < self.cfg.max_rules:
-                    wanted([ci])
-                    advance(ci)
-                    if stop_now(ci):
-                        break
-        self.s1_decide_ = decide
-        return (loss_f.sum(axis=0), loss_f, paths, err_f)
-
-    def _sure_choice(self, loss_f, err_f, configs, Pv, paths, folds, y, h0):
-        coarse_rows = np.array([c[0] == COARSE for c in configs], dtype=bool)
-        decide = self.s1_decide_
-
-        def first():
-            loss = loss_f.sum(axis=0)
-            err = err_f.sum(axis=0)
-            pos = np.unravel_index(int(np.argmin(loss)), loss.shape)
-            _sure_argmin(loss, err, pos)
-            best = float(loss[pos])
-            eb = float(err[pos])
-            try:
-                sel = _sure_select(
-                    loss,
-                    err,
-                    best * (1.0 + SELECT_TOL) + 1e-12,
-                    eb * (1.0 + SELECT_TOL),
-                    coarse_rows,
-                )
-            except _Unsure as u:
-                if u.mask is not None:
-                    u.mask[pos] = True
-                raise
-            return (sel, pos)
-
-        (ci, k_idx, ai), pos = decide(first)
-        weak = False
-        if self.cfg.weak_f1 > 0.0:
-            yo, fo = _oof_paths(
-                self.cfg, Pv[configs[ci][0]], paths, ci, k_idx + 1, ALPHA_GRID[ai], folds, y, h0
-            )
-            if _f1(yo, fo >= 0.0) < self.cfg.weak_f1:
-                weak = True
-                nf = len(folds)
-
-                def second():
-                    loss = loss_f.sum(axis=0)
-                    err = err_f.sum(axis=0)
-                    p_ = np.unravel_index(int(np.argmin(loss)), loss.shape)
-                    if p_ != pos:
-                        mk = np.zeros(loss.shape, dtype=bool)
-                        mk[p_] = mk[pos] = True
-                        raise _Unsure(mk)
-                    best = float(loss[pos])
-                    eb = float(err[pos])
-                    lb = loss_f[(slice(None),) + pos]
-                    se = SE_MULT * math.sqrt(nf) * float(np.std(lb, ddof=1))
-                    ese = (
-                        SE_MULT
-                        * math.sqrt(nf)
-                        * float(np.linalg.norm(err_f[(slice(None),) + pos]))
-                        / math.sqrt(nf - 1)
-                    )
-                    try:
-                        return _sure_select(
-                            loss,
-                            err,
-                            best + max(se, best * SELECT_TOL) + 1e-12,
-                            eb + ese + SELECT_TOL * eb,
-                            coarse_rows,
-                        )
-                    except _Unsure as u:
-                        if u.mask is not None:
-                            u.mask[pos] = True
-                        raise
-
-                ci, k_idx, ai = decide(second)
-        return (ci, k_idx, ai, weak)
 
     def _rctx(self, Xr, Pr, var_of, cols, specs):
         ctx = _Ctx(_context(self.cfg, Pr, var_of))
@@ -870,8 +356,8 @@ class _RuleBooster:
     def _fit_core(self, X, y, folds, cfg=None):
         n = len(y)
         self.big_reg_ = self.task == "regression" and n > BIG_REG_ROWS
-        specs, Phi, members = _build_labels(X)
-        vocabs = [v for v in VOCABS if members[v].size > 0]
+        training = _Training(self.cfg, X, y, folds, self.big_reg_)
+        specs, vocabs, h0 = training.conditions, training.vocabularies, training.row_curvature
         # The mean of a constant target is rounded: the residuals are noise, not exact zeros.
         constant = self.task == "regression" and bool(np.all(y == y[0]))
         if constant or not vocabs:
@@ -881,15 +367,6 @@ class _RuleBooster:
             self.weights_ = np.zeros(1)
             self.n_rules_ = 1
             return self
-        var_all = np.array([s[0] for s in specs], dtype=int)
-        Pv = {v: Phi[:, members[v]] for v in vocabs}
-        del Phi
-        var_v = {v: var_all[members[v]] for v in vocabs}
-        if self.task == "regression":
-            h0 = 1.0
-        else:
-            p0 = float(np.clip(np.mean(y), 0.01, 0.99))
-            h0 = p0 * (1.0 - p0)
         configs = [(v, dpt) for v in vocabs for dpt in self.cfg.depths]
         if cfg is not None and tuple(cfg) in configs:
             configs = [tuple(cfg)]
@@ -897,37 +374,33 @@ class _RuleBooster:
             f"cross-validating rule paths: {n} rows, {_counted(len(specs), 'candidate condition')}, "
             f"{_counted(len(configs), 'setting')}, {len(folds)} folds"
         )
-        loss, loss_f, more, paths, sel = self._stage1(
-            folds, Pv, X, configs, h0, members, n, specs, var_v, vocabs, y
-        )
-        P, ai, alpha_ratio, ci, cols, depth, k_star, spec_of, var_of = self._choose(
-            Pv, configs, folds, h0, loss, loss_f, members, more, paths, sel, specs, var_v, y
+        paths, (setting, last, ratio, self.weak_) = _cross_validate(training, configs)
+        vocab, depth = self.cfg_ = configs[setting]
+        choices = _Choices(
+            vocabulary=vocab,
+            depth=depth,
+            size=last + 1,
+            ratio=ALPHA_GRID[ratio],
+            fold_rules=[rules[setting][: last + 1] for rules in paths.rules],
+            late_depth=depth,
+            final_size=last + 1,
         )
         self.cfg.monitor.step(
-            f"chosen: {_counted(k_star, 'rule')}, at most {_counted(depth, 'condition')} each"
+            f"chosen: {_counted(choices.size, 'rule')}, at most {_counted(depth, 'condition')} each"
         )
-        alpha_ratio, depth_s, extended, k_final, k_star = self._extend(
-            P,
-            X,
-            ai,
-            alpha_ratio,
-            ci,
-            cols,
-            depth,
-            folds,
-            h0,
-            k_star,
-            loss,
-            loss_f,
-            n,
-            paths,
-            specs,
-            var_of,
-            y,
-        )
+        _extend(training, paths, choices, setting, ratio, self.loo_allowed)
+        self.extended_ = extended = choices.extended
+        alpha_ratio, depth_s = choices.ratio, choices.late_depth
+        k_star, k_final = choices.size, choices.final_size
+        P, cols = training.memberships[vocab], training.numbers[vocab]
+        var_of = training.columns[vocab]
+
+        def spec_of(l):
+            return specs[int(cols[l])]
+
         self.cfg.monitor.step("trying rule swaps")
         fold_rules, use_swaps = self._try_swaps(
-            P, X, alpha_ratio, ci, cols, depth_s, folds, h0, k_star, paths, specs, var_of, y
+            P, X, alpha_ratio, cols, depth_s, folds, h0, choices.fold_rules, specs, var_of, y
         )
         self.cfg.monitor.step("moving the ends of the ramps")
         checks, fold_ab, refine_iter = self._choose_refinement(
@@ -1012,298 +485,8 @@ class _RuleBooster:
         self._store(X, alpha_ratio, slope_ratio, theta)
         return self
 
-    def _stage1(self, folds, Pv, X, configs, h0, members, n, specs, var_v, vocabs, y):
-        """The candidate models and their held-out losses."""
-        loss = np.zeros((len(configs), self.cfg.max_rules, len(ALPHA_GRID)))
-        loss_f = np.zeros((len(folds), len(configs), self.cfg.max_rules, len(ALPHA_GRID)))
-        paths = [[[] for _ in configs] for _ in folds]
-        mem = (
-            20.0 * n * self.cfg.cv_folds * self.cfg.cv_repeats * sum(Pv[v].shape[1] for v in vocabs)
-        )
-        sel = None
-        lean = None
-        if self.task == "binary" and mem > ES_MEM:
-            lean = _lean_setup(self.cfg, X, Pv, specs, members, vocabs, folds, configs)
-        folds_s1 = folds
-        more = None
-        if self.task == "regression" and (not self.big_reg_):
-            n_tr = max((len(tr) for tr, _ in folds))
-            mem_r = (
-                8.0
-                * len(folds)
-                * (
-                    n_tr
-                    * (
-                        4 * len(configs) * self.cfg.max_rules
-                        + (MAX_COND + 1) * sum(Pv[v].shape[1] for v in vocabs)
-                    )
-                    + BEAM
-                    * self.cfg.max_rules
-                    * sum(((dpt - 1) * Pv[v].shape[1] for v, dpt in configs))
-                )
-            )
-            if mem_r <= ES_MEM_REG:
-                loss, loss_f, paths, more = self._stage1_reg(
-                    X, Pv, var_v, members, specs, configs, folds, y, h0
-                )
-                folds_s1 = []
-        if self.task == "binary" and (mem <= ES_MEM or lean is not None):
-            spec_v = {v: [specs[int(c)] for c in members[v]] for v in vocabs}
-            folds_s1 = []
-            try:
-                loss, loss_f, paths, err_f = self._stage1_binary(
-                    X, Pv, var_v, configs, folds, y, h0, spec_v, fast=True, lean=lean
-                )
-                if err_f is not None:
-                    sel = self._sure_choice(loss_f, err_f, configs, Pv, paths, folds, y, h0)
-            except _Unsure:
-                self.s1_decide_ = None
-                if lean is None:
-                    loss, loss_f, paths, _ = self._stage1_binary(
-                        X, Pv, var_v, configs, folds, y, h0, spec_v, replay=self.s1_run_
-                    )
-                else:
-                    sel = None
-                    loss = np.zeros((len(configs), self.cfg.max_rules, len(ALPHA_GRID)))
-                    loss_f = np.zeros(
-                        (len(folds), len(configs), self.cfg.max_rules, len(ALPHA_GRID))
-                    )
-                    paths = [[[] for _ in configs] for _ in folds]
-                    folds_s1 = folds
-            self.s1_decide_ = None
-            self.s1_run_ = None
-            lean = None
-        for fi, (tr, va) in enumerate(folds_s1):
-            self.cfg.monitor.step(f"rule paths: fold {fi + 1} of {len(folds)}")
-            ytr = y[tr]
-            scale = len(tr) * h0
-            for v in vocabs:
-                ctx = self._rctx(X[tr], Pv[v][tr], var_v[v], members[v], specs)
-                for ci, (cfg_v, dpt) in enumerate(configs):
-                    if cfg_v != v:
-                        continue
-                    rules = _grow(
-                        self.cfg,
-                        ctx,
-                        ytr,
-                        [dpt] * self.cfg.max_rules,
-                        ALPHA_GEN * scale,
-                        track_novelty=True,
-                        many_rows=self.big_reg_,
-                    )
-                    paths[fi][ci] = rules
-                    R = _rule_matrix(Pv[v], rules)
-                    lf = _path_losses(self.cfg, R[tr], ytr, R[va], y[va], scale)
-                    loss_f[fi, ci] = lf
-                    loss[ci] += lf
-        return (loss, loss_f, more, paths, sel)
-
-    def _choose(
-        self, Pv, configs, folds, h0, loss, loss_f, members, more, paths, sel, specs, var_v, y
-    ):
-        """Vocabulary, depth, size and ridge from the held-out losses."""
-        best = float(loss.min())
-        coarse_rows = np.array([c[0] == COARSE for c in configs], dtype=bool)
-
-        def select(ok):
-            k_i = int(np.flatnonzero(ok.any(axis=(0, 2)))[0])
-            sub = np.where(ok[:, k_i, :], loss[:, k_i, :], np.inf)
-            if coarse_rows.any() and np.isfinite(sub[coarse_rows]).any():
-                sub[~coarse_rows] = np.inf
-            c_i, a_i = np.unravel_index(int(np.argmin(sub)), sub.shape)
-            return (int(c_i), k_i, int(a_i))
-
-        ok = loss <= best * (1.0 + SELECT_TOL) + 1e-12
-        ci, k_idx, ai = select(ok) if sel is None else sel[:3]
-        while more is not None:
-            grew = any([more(c, k_idx + 1) for c in range(len(configs))])
-            if (
-                not grew
-                and self.cfg.ext_rules > self.cfg.max_rules
-                and (k_idx + 1 >= EXT_TRIGGER * self.cfg.max_rules)
-            ):
-                grew = more(ci, self.cfg.max_rules)
-            if not grew:
-                break
-            best = float(loss.min())
-            ok = loss <= best * (1.0 + SELECT_TOL) + 1e-12
-            ci, k_idx, ai = select(ok)
-        more = None
-        if sel is not None:
-            self.weak_ = sel[3]
-        elif self.task == "binary" and self.cfg.weak_f1 > 0.0:
-            yo, fo = _oof_paths(
-                self.cfg, Pv[configs[ci][0]], paths, ci, k_idx + 1, ALPHA_GRID[ai], folds, y, h0
-            )
-            if _f1(yo, fo >= 0.0) < self.cfg.weak_f1:
-                self.weak_ = True
-                c0, k0, a0 = np.unravel_index(int(np.argmin(loss)), loss.shape)
-                lb = loss_f[:, c0, k0, a0]
-                se = SE_MULT * math.sqrt(len(folds)) * float(np.std(lb, ddof=1))
-                ok = loss <= best + max(se, best * SELECT_TOL) + 1e-12
-                ci, k_idx, ai = select(ok)
-        vocab, depth = configs[ci]
-        self.cfg_ = (vocab, depth)
-        k_star = k_idx + 1
-        alpha_ratio = ALPHA_GRID[ai]
-        P = Pv[vocab]
-        var_of = var_v[vocab]
-        cols = members[vocab]
-
-        def spec_of(l):
-            return specs[int(cols[l])]
-
-        return (P, ai, alpha_ratio, ci, cols, depth, k_star, spec_of, var_of)
-
-    def _extend(
-        self,
-        P,
-        X,
-        ai,
-        alpha_ratio,
-        ci,
-        cols,
-        depth,
-        folds,
-        h0,
-        k_star,
-        loss,
-        loss_f,
-        n,
-        paths,
-        specs,
-        var_of,
-        y,
-    ):
-        """Longer rule paths when the best size is close to the limit."""
-        extended = False
-        depth_s = depth
-        k_final = k_star
-        if (
-            self.task == "regression"
-            and self.cfg.ext_rules > self.cfg.max_rules
-            and (k_star >= EXT_TRIGGER * self.cfg.max_rules)
-        ):
-            self.cfg.monitor.step(f"trying up to {self.cfg.ext_rules} rules")
-            depth_e = int(min(depth + EXT_DEPTH_ADD, max(self.cfg.ext_depth_max, depth)))
-            depths = _depths(depth, self.cfg.max_rules, depth_e, self.cfg.ext_rules)
-            loss_e = np.zeros((self.cfg.ext_rules, len(ALPHA_GRID)))
-            loss_fe = np.zeros((len(folds), self.cfg.ext_rules, len(ALPHA_GRID)))
-            for exact in (False, True) if self.loo_allowed and (not self.big_reg_) else (True,):
-                loss_e[:] = 0.0
-                ext_paths = []
-                for fi, (tr, va) in enumerate(folds):
-                    self.cfg.monitor.step(f"longer rule paths: fold {fi + 1} of {len(folds)}")
-                    ytr = y[tr]
-                    scale = len(tr) * h0
-                    ctx = self._rctx(X[tr], P[tr], var_of, cols, specs)
-                    rules = (
-                        None
-                        if exact
-                        else _grow_inc(
-                            self.cfg,
-                            ctx,
-                            ytr,
-                            depth,
-                            self.cfg.ext_rules,
-                            ALPHA_GEN * scale,
-                            paths[fi][ci],
-                            depth_e,
-                            self.cfg.max_rules,
-                        )
-                    )
-                    if rules is None:
-                        rules = _grow(
-                            self.cfg,
-                            ctx,
-                            ytr,
-                            depths,
-                            ALPHA_GEN * scale,
-                            start=paths[fi][ci],
-                            track_novelty=True,
-                            many_rows=self.big_reg_,
-                        )
-                    ext_paths.append(rules)
-                    R = _rule_matrix(P, rules)
-                    lf = _path_losses(self.cfg, R[tr], ytr, R[va], y[va], scale, self.cfg.ext_rules)
-                    loss_fe[fi] = lf
-                    loss_e += lf
-                best_e = float(loss_e.min())
-                ok_e = loss_e <= best_e * (1.0 + SELECT_TOL) + 1e-12
-                k_e = int(np.flatnonzero(ok_e.any(axis=1))[0])
-                a_e = int(np.argmin(np.where(ok_e[k_e], loss_e[k_e], np.inf)))
-                base_l = float(loss[ci].min())
-                ref = loss_f[:, ci, k_star - 1, ai]
-                wins = float(np.mean(loss_fe[:, k_e, a_e] < ref))
-                gain = 1.0 - float(loss_e[k_e, a_e]) / max(base_l, 1e-300)
-                step = 1.0 / len(folds)
-                close = int(np.sum(np.abs(loss_fe[:, k_e, a_e] - ref) < 0.005 * ref))
-                le = np.where(ok_e[k_e], loss_e[k_e], np.inf)
-                le[a_e] = np.inf
-                if not (
-                    abs(gain - EXT_TOL) < 0.005
-                    or abs(k_e + 1 - self.cfg.max_rules) <= 3
-                    or close >= 2
-                    or (EXT_WIN - step - 1e-09 <= wins < EXT_WIN + step - 1e-09)
-                    or (float(le.min()) < loss_e[k_e, a_e] * (1.0 + 0.0005))
-                ):
-                    break
-            if (
-                k_e + 1 > self.cfg.max_rules
-                and float(loss_e[k_e, a_e]) < base_l * (1.0 - EXT_TOL)
-                and (wins >= EXT_WIN)
-            ):
-                extended = True
-                depth_s = depth_e
-                k_star = k_e + 1
-                ai = a_e
-                alpha_ratio = ALPHA_GRID[ai]
-                for fi in range(len(folds)):
-                    paths[fi][ci] = ext_paths[fi]
-                if self.loo_allowed:
-                    loss_h = np.zeros((self.cfg.ext_rules, len(ALPHA_GRID)))
-                    loo_paths = []
-                    for fi, (tr, va) in enumerate(folds):
-                        self.cfg.monitor.step(f"longer rule paths: fold {fi + 1} of {len(folds)}")
-                        ytr = y[tr]
-                        scale = len(tr) * h0
-                        ctx = self._rctx(X[tr], P[tr], var_of, cols, specs)
-                        rules = _grow(
-                            self.cfg,
-                            ctx,
-                            ytr,
-                            depths,
-                            ALPHA_GEN * scale,
-                            leave_one_out=True,
-                            track_novelty=True,
-                            many_rows=self.big_reg_,
-                        )
-                        loo_paths.append(rules)
-                        R = _rule_matrix(P, rules)
-                        loss_h += _path_losses(
-                            self.cfg, R[tr], ytr, R[va], y[va], scale, self.cfg.ext_rules
-                        )
-                    best_h = float(loss_h.min())
-                    ok_h = loss_h <= best_h * (1.0 + SELECT_TOL) + 1e-12
-                    k_h = int(np.flatnonzero(ok_h.any(axis=1))[0])
-                    a_h = int(np.argmin(np.where(ok_h[k_h], loss_h[k_h], np.inf)))
-                    for fi in range(len(folds)):
-                        paths[fi][ci] = loo_paths[fi]
-                    k_star = k_h + 1
-                    ai = a_h
-                    alpha_ratio = ALPHA_GRID[ai]
-                k_final = k_star
-                if k_star > self.cfg.max_rules:
-                    n_fold = float(np.mean([len(tr) for tr, _ in folds]))
-                    k_final = int(min(self.cfg.ext_rules, round(k_star * n / max(n_fold, 1.0))))
-        self.extended_ = extended
-        return (alpha_ratio, depth_s, extended, k_final, k_star)
-
-    def _try_swaps(
-        self, P, X, alpha_ratio, ci, cols, depth_s, folds, h0, k_star, paths, specs, var_of, y
-    ):
+    def _try_swaps(self, P, X, alpha_ratio, cols, depth_s, folds, h0, fold_base, specs, var_of, y):
         """Rule exchanges, kept if they lower the held-out loss."""
-        fold_base = [list(paths[fi][ci][:k_star]) for fi in range(len(folds))]
         fold_swap = [list(r) for r in fold_base]
         use_swaps = False
         base_tot, swap_tot, changed = (0.0, 0.0, False)
