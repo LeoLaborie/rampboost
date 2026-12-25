@@ -1,7 +1,7 @@
 # Contributing
 
-One person maintains rampboost in their spare time, about once a month. Expect a first reply
-within four weeks. If you need a fix sooner, please fork: the license allows it.
+One person maintains rampboost, about once a month. Expect a first reply within four weeks. If you
+need a fix sooner, please fork: the license allows it.
 
 ## Report a bug
 
