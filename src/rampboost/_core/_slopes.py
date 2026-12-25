@@ -249,9 +249,7 @@ class _SlopeSelector:
         fold_M = {}
         self.tsk_designs = {}
         self.dual_folds = {}
-        lazy = None
         slope_lo = 1.0
-        self.model.extrap_ = None
         if len(self.model.cfg.slope_grid) > 0 and (
             self.model.task == "regression" or self.model.cfg.binary_slopes
         ):
@@ -503,20 +501,6 @@ class _SlopeSelector:
                 self.alpha_ratio * alpha_mult,
                 self.h0,
             )
-            i_t = int(np.argmin(tot1))
-            if (
-                self.dual_folds.get(slope_form)
-                and 0 < i_t < self.n_s - 1
-                and np.all(np.isfinite(tot1))
-                and np.all(np.isfinite(self.model.tots_))
-            ):
-                lazy = (
-                    slope_form,
-                    a_i,
-                    self.picks[slope_form][1],
-                    [1 + a_i * self.n_s + j for j in (i_t - 1, i_t, i_t + 1)],
-                )
-        fold_M = {}
         return (
             alpha_mult,
             self.appr,
@@ -524,7 +508,6 @@ class _SlopeSelector:
             self.fidx,
             self.fstore,
             keep_designs,
-            lazy,
             self.picks,
             slope_form,
             slope_lo,

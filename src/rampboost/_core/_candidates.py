@@ -221,7 +221,7 @@ class _CertProj:
         self.Uprev = None
         self.drift = 0.0
         self.lev = None
-        self.stats = [0, 0, 0, 0]
+        self.n_settled = 0
         self.fail = 0.0
 
     def _check(self, Ut):
@@ -236,7 +236,6 @@ class _CertProj:
             self.memo = {}
             self.p1 = (0, None)
             self.drift = 0.0
-            self.stats[3] += 1
         self.Uprev = Ut
         self.lev = np.einsum("ki,ki->i", Ut, Ut).astype(np.float32)
 

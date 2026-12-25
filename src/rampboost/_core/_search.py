@@ -163,7 +163,6 @@ def _search(
             hi = num / np.maximum(base - e, alpha) * (1.0 + 1e-12)
             done = np.zeros(nb, dtype=bool)
             take = min(score.size, CANDIDATES_SCAN)
-            cert.stats[0] += 1
             ok = None
             while True:
                 for arr in (score, lo, hi):
@@ -214,7 +213,7 @@ def _search(
                 ok = None
             cert.fail = 0.9 * cert.fail + 0.1 * (not isinstance(ok, dict))
             if isinstance(ok, dict):
-                cert.stats[1] += 1
+                cert.n_settled += 1
                 l_lo = l_hi = None
                 if lvl_best is not None:
                     l_lo, l_hi = ok[lvl_best[1]]

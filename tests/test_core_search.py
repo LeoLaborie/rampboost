@@ -337,12 +337,12 @@ def test_search_with_error_bounds_finds_an_equal_rule(monkeypatch):
     kept = _CertProj(problem.context[2], problem.context[1])
     settled = 0
     for step in steps:
-        before = kept.stats[1]
+        before = kept.n_settled
         try:
             found = plain_search(problem, step, cert=kept)
         except _CertFail:
             continue
-        settled += kept.stats[1] > before
+        settled += kept.n_settled > before
         assert_as_good(problem, step, found)
     assert settled > 0
 

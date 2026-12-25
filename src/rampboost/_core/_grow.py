@@ -289,7 +289,7 @@ def _grow_inc(cfg, ctx, y, depth, kmax, alpha, start, depth2, switch):
     return rules
 
 
-def _grow_steps(cfg, ctx, y, depth, kmax, alpha, hb=None, force=False):
+def _grow_steps(cfg, ctx, y, depth, kmax, alpha, hb=None):
     """_grow (no warm start, depth switch or leave-one-out), one rule per step; the
     span basis grows by Gram-Schmidt."""
     Phi, Phi2, Phi32, var_of, cov1, min_cov, max_cov = ctx

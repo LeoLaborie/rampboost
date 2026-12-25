@@ -212,7 +212,6 @@ def _gp_fit(X, y, st, m_max, theta0, iters, seed, prior, monitor):
         "coef": (sd * coef).reshape(len(idx), b),
         "mu": mu,
         "theta": theta,
-        "noise": ratio,
     }
 
 

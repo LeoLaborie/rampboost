@@ -123,8 +123,10 @@ class _RuleBooster:
         self.task = cfg.task
         self.seed = cfg.seed
         self.slopes_ = None
-        self.cst_ = [0, 0, 0, 0]
+        self.form_ = RAW
+        self.centred_ = False
         self.zstats_ = None
+        self.rstats_ = None
         self.threshold_ = 0.0
         self.weak_ = False
         self.c_labels_ = None
@@ -134,11 +136,11 @@ class _RuleBooster:
         self.add_weight_ = 0.0
         self.oof_ = None
         self.cfg_ = None
+        self.extended_ = False
         self.loo_allowed = True
         self.gp_ = None
         self.gp_w_ = (1.0, 0.0)
         self.coof_ = None
-        self.s1_refined_ = None
         self.s1_decide_ = None
         self.s1_run_ = None
         self.big_reg_ = False
@@ -227,7 +229,6 @@ class _RuleBooster:
                         cert=cert,
                     )
                 except _CertFail:
-                    cert.stats[2] += 1
                     best = _search(
                         Phi,
                         Phi2,
@@ -281,8 +282,6 @@ class _RuleBooster:
             pen = np.full(Q.shape[1], alpha)
             pen[0] = PEN0
             theta = _refit(self.cfg, Q, y, pen, np.append(theta, 0.0))
-        if cert is not None:
-            self.cst_ = [a + b for a, b in zip(self.cst_, cert.stats)]
         return rules
 
     def _grow_big(self, ctx, y, depth, kmax, alpha, start, depth2, switch, loo_from, fold):
@@ -453,57 +452,52 @@ class _RuleBooster:
         nov_bar = sq - NOVELTY_MIN * ssc
         Pz = E[:r] @ Phi
         nov = np.einsum("kl,kl->l", Pz, Pz)
-        try:
-            for _ in range(kmax):
-                g, h = _gh(self.cfg, y, Q @ theta)
-                pen = np.full(Q.shape[1], alpha)
-                pen[0] = PEN0
-                Ut = _ut(Q, h, pen)
-                Z = E[:r]
-                novel = nov_ok & (nov < nov_bar)
-                args = (
-                    Phi,
-                    Phi2,
-                    Phi32,
-                    cov1,
-                    var_of,
-                    g,
-                    h,
-                    Ut,
-                    Z,
-                    _dispersion(self.cfg, g),
-                    alpha,
-                    depth,
-                    min_cov,
-                    max_cov,
-                    chosen,
-                )
-                if cert is not None:
-                    try:
-                        best = _search(*args, novel=novel, cert=cert)
-                    except _CertFail:
-                        cert.stats[2] += 1
-                        best = _search(*args, novel=novel)
-                else:
-                    best = _search(*args, novel=novel)
-                if best is None or not best[0] > 1e-12:
-                    break
-                _, rule, m = best
-                rules.append(rule)
-                chosen.add(rule)
-                Q = np.column_stack([Q, m])
-                r_old, r = (r, _gs_add(E, r, m))
-                if len(rule) == 1:
-                    nov_ok[rule[0]] = False
-                if r > r_old:
-                    nov = nov + (E[r_old] @ Phi) ** 2
-                pen = np.full(Q.shape[1], alpha)
-                pen[0] = PEN0
-                theta = _refit(self.cfg, Q, y, pen, np.append(theta, 0.0))
-                yield rule
-        finally:
+        for _ in range(kmax):
+            g, h = _gh(self.cfg, y, Q @ theta)
+            pen = np.full(Q.shape[1], alpha)
+            pen[0] = PEN0
+            Ut = _ut(Q, h, pen)
+            Z = E[:r]
+            novel = nov_ok & (nov < nov_bar)
+            args = (
+                Phi,
+                Phi2,
+                Phi32,
+                cov1,
+                var_of,
+                g,
+                h,
+                Ut,
+                Z,
+                _dispersion(self.cfg, g),
+                alpha,
+                depth,
+                min_cov,
+                max_cov,
+                chosen,
+            )
             if cert is not None:
-                self.cst_ = [a + b for a, b in zip(self.cst_, cert.stats)]
+                try:
+                    best = _search(*args, novel=novel, cert=cert)
+                except _CertFail:
+                    best = _search(*args, novel=novel)
+            else:
+                best = _search(*args, novel=novel)
+            if best is None or not best[0] > 1e-12:
+                break
+            _, rule, m = best
+            rules.append(rule)
+            chosen.add(rule)
+            Q = np.column_stack([Q, m])
+            r_old, r = (r, _gs_add(E, r, m))
+            if len(rule) == 1:
+                nov_ok[rule[0]] = False
+            if r > r_old:
+                nov = nov + (E[r_old] @ Phi) ** 2
+            pen = np.full(Q.shape[1], alpha)
+            pen[0] = PEN0
+            theta = _refit(self.cfg, Q, y, pen, np.append(theta, 0.0))
+            yield rule
 
     def _stage1_reg(self, X, Pv, var_v, members, specs, configs, folds, y, h0):
         """Regression stage 1 with an early stop (module docstring): the fold paths of all
@@ -621,7 +615,6 @@ class _RuleBooster:
             exact(ci)
             return True
 
-        self.es_ = done
         return (loss, loss_f, paths, more)
 
     def _stage1_binary(
@@ -714,7 +707,7 @@ class _RuleBooster:
         done = [0] * nc
         stopped = [False] * nc
         fine = np.zeros((nc, self.cfg.max_rules, na), dtype=bool) if fast else None
-        state = {"best": None, "refined": 0}
+        state = {"best": None}
 
         def refine_cells(mask):
             for ci, kq, ai in zip(*np.nonzero(mask)):
@@ -736,7 +729,6 @@ class _RuleBooster:
                     loss_f[fi, ci, kr - 1 : k_end, ai] = out[0]
                     err_f[fi, ci, kr - 1 : k_end, ai] = out[1]
                 fine[ci, kq, ai] = True
-                state["refined"] += 1
 
         def decide(fn):
             if not fast:
@@ -904,12 +896,10 @@ class _RuleBooster:
                     advance(ci)
                     if stop_now(ci):
                         break
-        self.es_ = [int(d) for d in done]
         self.s1_decide_ = decide
-        self.s1_refined_ = state
         return (loss_f.sum(axis=0), loss_f, paths, err_f)
 
-    def _sure_choice(self, loss, loss_f, err_f, configs, Pv, paths, folds, y, h0):
+    def _sure_choice(self, loss_f, err_f, configs, Pv, paths, folds, y, h0):
         coarse_rows = np.array([c[0] == COARSE for c in configs], dtype=bool)
         decide = self.s1_decide_
 
@@ -932,16 +922,15 @@ class _RuleBooster:
                 if u.mask is not None:
                     u.mask[pos] = True
                 raise
-            return (sel, pos, best, eb)
+            return (sel, pos)
 
-        (ci, k_idx, ai), pos, best, eb = decide(first)
-        weak, f1 = (False, None)
+        (ci, k_idx, ai), pos = decide(first)
+        weak = False
         if self.cfg.weak_f1 > 0.0:
             yo, fo = _oof_paths(
                 self.cfg, Pv[configs[ci][0]], paths, ci, k_idx + 1, ALPHA_GRID[ai], folds, y, h0
             )
-            f1 = _f1(yo, fo >= 0.0)
-            if f1 < self.cfg.weak_f1:
+            if _f1(yo, fo >= 0.0) < self.cfg.weak_f1:
                 weak = True
                 nf = len(folds)
 
@@ -977,7 +966,7 @@ class _RuleBooster:
                         raise
 
                 ci, k_idx, ai = decide(second)
-        return (ci, k_idx, ai, weak, f1)
+        return (ci, k_idx, ai, weak)
 
     def _rctx(self, Xr, Pr, var_of, cols, specs):
         ctx = _Ctx(_context(self.cfg, Pr, var_of))
@@ -1016,7 +1005,6 @@ class _RuleBooster:
                     lam = lr * m_sub * h0
                     fv = _dual_ridge(A0 + S / lam, ys, B0 + Sv / lam)
                     tots[s_i] += float(np.sum((y[va] - fv) ** 2))
-        self.tots_ = tots
         return self._slope_lo(tots, tot1, folds, n)
 
     def _slope_lo(self, tots, tot1, folds, n):
@@ -1026,37 +1014,16 @@ class _RuleBooster:
         xs = np.log(np.array(self.cfg.slope_grid, dtype=np.float64))
         l1 = _curve_opt(xs, tot1)
         ls = _curve_opt(xs, tots)
-        lo = float(min(max(math.exp(l1 - ls), EXTRAP_MIN), n_fold / n))
-        self.extrap_ = [round(math.exp(ls), 6), round(math.exp(l1), 6), round(lo, 3)]
-        return lo
-
-    def _exact_lo(self, X, y, folds, fidx, designs, dual, lazy, alpha_ratio, h0):
-        """slope_lo from primal losses at its three parabola points."""
-        form, a_i, Lf, cols = lazy
-        n_s = len(self.cfg.slope_grid)
-        for pos, fi in enumerate(fidx):
-            if fi in dual:
-                res = _tsk_exact(
-                    self.cfg, X, y, folds[fi], designs[fi], form, cols, alpha_ratio, h0
-                )
-                for col in cols:
-                    Lf[pos, col] = res[col][0]
-        tot1 = Lf[:, 1 + a_i * n_s : 1 + (a_i + 1) * n_s].sum(axis=0)
-        return self._slope_lo(self.tots_, tot1, folds, len(y))
+        return float(min(max(math.exp(l1 - ls), EXTRAP_MIN), n_fold / n))
 
     def fit(self, X, y, groups=None):
         X = np.asarray(X, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64).ravel()
         _gemm_tile.cache_clear()  # it depends on the number of threads, which can change between fits
-        self.gp_ = None
-        self.gp_w_ = (1.0, 0.0)
-        self.coof_ = None
-        self.diag_ = {}
         folds = _folds(self.cfg, y, groups)
         self._fit_rules(X, y, folds)
         if self.cfg.gp_on and self.task == "regression" and (self.coof_ is not None):
             self._fit_kernel(X, y, folds)
-        self.diag_["cert"] = list(self.cst_) + [_gemm_tile()]
         return self
 
     def _fit_kernel(self, X, y, folds):
@@ -1113,7 +1080,7 @@ class _RuleBooster:
                     rank.append((r[0], GP_PRIOR.index(p), p, r[1]))
             if rank:
                 top = min(rank, key=lambda q: q[:2])
-                best = (top[0], cands[top[2]], top[3], top[2])
+                best = (top[0], cands[top[2]], top[3])
                 order = []
         for prior in order:
             if prior not in cands:
@@ -1128,19 +1095,11 @@ class _RuleBooster:
             if r is None:
                 continue
             if best is None or r[0] < best[0]:
-                best = (r[0], cand, r[1], prior)
+                best = (r[0], cand, r[1])
         if best is None:
             return
-        sse_g, mem, G, prior = best
+        sse_g, mem, G = best
         n_p = int(len(mem["U"]))
-        self.diag_.update(
-            {
-                "gp_ratio": round(sse_g / max(sse_c, 1e-300), 3),
-                "gp_m": n_p,
-                "gp_noise": round(mem["noise"], 4),
-                "gp_prior": prior,
-            }
-        )
         if not sse_g <= GP_TRIM * sse_c:
             return
         try:
@@ -1154,25 +1113,14 @@ class _RuleBooster:
         if wg > GP_WMAX:
             wg = GP_WMAX
             wc = max(0.0, float(C @ (yv - wg * G)) / max(float(C @ C), 1e-300))
-        sse_s = float(np.sum((yv - wc * C - wg * G) ** 2))
-        self.diag_["gp_w"] = (round(wc, 3), round(wg, 3))
-        self.diag_["gp_gain"] = round(1.0 - sse_s / max(sse_c, 1e-300), 4)
         self.gp_ = mem
         self.gp_w_ = (wc, wg)
-        n_cond = int(mem["U"].shape[1])
         if wc > 0.0:
             self.n_rules_ = int(self.n_rules_ + n_p)
-            self.max_conditions_ = int(max(self.max_conditions_, n_cond))
         else:
             self.n_rules_ = n_p
-            self.max_conditions_ = n_cond
 
     def _fit_rules(self, X, y, folds):
-        self.log_target_ = False
-        self.log_model_ = None
-        self.log_factor_ = 1.0
-        self.log_gain_ = None
-        self.log_wins_ = None
         self._fit_core(X, y, folds)
         if (
             self.task == "regression"
@@ -1245,13 +1193,12 @@ class _RuleBooster:
             if (
                 tot < tot_a * (1.0 - LOG_TOL)
                 and wins >= LOG_WIN
-                and (best is None or tot < best[3])
+                and (best is None or tot < best[2])
             ):
-                best = (mode, wts, wins, tot)
-        self.log_gain_ = {m: 1.0 - float(s.sum()) / max(tot_a, 1e-300) for m, _, s in cands}
+                best = (mode, wts, tot)
         if best is None:
             return self
-        mode, (wa, wb), self.log_wins_, _ = best
+        mode, (wa, wb), _ = best
         self.log_target_ = True
         self.log_model_ = alt
         self.log_mode_ = mode
@@ -1262,19 +1209,13 @@ class _RuleBooster:
         self.coof_ = [wa * self.oof_[fi] + wb * e for fi, e in zip(common, e_l)]
         if mode == "stack":
             self.n_rules_ = int(self.n_rules_ + alt.n_rules_)
-            self.max_conditions_ = int(max(self.max_conditions_, alt.max_conditions_))
         else:
             self.n_rules_ = int(alt.n_rules_)
-            self.max_conditions_ = int(alt.max_conditions_)
         return self
 
     def _fit_core(self, X, y, folds, cfg=None):
         n = len(y)
         self.big_reg_ = self.task == "regression" and n > BIG_REG_ROWS
-        self.oof_ = None
-        self.cfg_ = None
-        self.log_target_ = False
-        self.c_labels_ = None
         specs, Phi, members = _build_labels(X)
         vocabs = [v for v in VOCABS if members[v].size > 0]
         # The mean of a constant target is rounded: the residuals are noise, not exact zeros.
@@ -1285,7 +1226,6 @@ class _RuleBooster:
             self.bias_ = float(y[0]) if constant else _bias0(self.cfg, y)
             self.weights_ = np.zeros(1)
             self.n_rules_ = 1
-            self.max_conditions_ = 1
             return self
         var_all = np.array([s[0] for s in specs], dtype=int)
         Pv = {v: Phi[:, members[v]] for v in vocabs}
@@ -1306,7 +1246,7 @@ class _RuleBooster:
         loss, loss_f, more, paths, sel = self._stage1(
             folds, Pv, X, configs, h0, members, n, specs, var_v, vocabs, y
         )
-        P, ai, alpha_ratio, ci, cols, depth, k_star, spec_of, var_of, vocab = self._choose(
+        P, ai, alpha_ratio, ci, cols, depth, k_star, spec_of, var_of = self._choose(
             Pv, configs, folds, h0, loss, loss_f, members, more, paths, sel, specs, var_v, y
         )
         self.cfg.monitor.step(
@@ -1350,7 +1290,6 @@ class _RuleBooster:
             fidx,
             fstore,
             keep_designs,
-            lazy,
             picks,
             slope_form,
             slope_lo,
@@ -1381,7 +1320,7 @@ class _RuleBooster:
             y,
         )
         self.cfg.monitor.step("fitting the final rules on all rows")
-        Q, alpha_c, alpha_f, refined, scale, scale_c = self._final_rules(
+        Q, alpha_c, alpha_f, scale, scale_c = self._final_rules(
             P,
             X,
             alpha_ratio,
@@ -1408,25 +1347,16 @@ class _RuleBooster:
             alpha_c,
             alpha_f,
             alpha_mult,
-            alpha_ratio,
-            dual_folds,
-            fidx,
-            folds,
-            h0,
             keep_designs,
-            lazy,
             n,
             scale,
             scale_c,
             slope_form,
             slope_lo,
             slope_ratio,
-            tsk_designs,
             y,
         )
-        self._store(
-            X, alpha_ratio, depth, refine_iter, refined, slope_ratio, theta, use_swaps, vocab
-        )
+        self._store(X, alpha_ratio, slope_ratio, theta)
         return self
 
     def _stage1(self, folds, Pv, X, configs, h0, members, n, specs, var_v, vocabs, y):
@@ -1434,12 +1364,10 @@ class _RuleBooster:
         loss = np.zeros((len(configs), self.cfg.max_rules, len(ALPHA_GRID)))
         loss_f = np.zeros((len(folds), len(configs), self.cfg.max_rules, len(ALPHA_GRID)))
         paths = [[[] for _ in configs] for _ in folds]
-        self.es_ = None
         mem = (
             20.0 * n * self.cfg.cv_folds * self.cfg.cv_repeats * sum(Pv[v].shape[1] for v in vocabs)
         )
         sel = None
-        self.diag_s1_ = None
         lean = None
         if self.task == "binary" and mem > ES_MEM:
             lean = _lean_setup(self.cfg, X, Pv, specs, members, vocabs, folds, configs)
@@ -1474,10 +1402,8 @@ class _RuleBooster:
                     X, Pv, var_v, configs, folds, y, h0, spec_v, fast=True, lean=lean
                 )
                 if err_f is not None:
-                    sel = self._sure_choice(loss, loss_f, err_f, configs, Pv, paths, folds, y, h0)
-                    self.diag_s1_ = 1 if lean is None else 2
+                    sel = self._sure_choice(loss_f, err_f, configs, Pv, paths, folds, y, h0)
             except _Unsure:
-                self.diag_s1_ = 0
                 self.s1_decide_ = None
                 if lean is None:
                     loss, loss_f, paths, _ = self._stage1_binary(
@@ -1485,8 +1411,6 @@ class _RuleBooster:
                     )
                 else:
                     sel = None
-                    self.es_ = None
-                    self.diag_s1_ = -1
                     loss = np.zeros((len(configs), self.cfg.max_rules, len(ALPHA_GRID)))
                     loss_f = np.zeros(
                         (len(folds), len(configs), self.cfg.max_rules, len(ALPHA_GRID))
@@ -1545,16 +1469,13 @@ class _RuleBooster:
             ok = loss <= best * (1.0 + SELECT_TOL) + 1e-12
             ci, k_idx, ai = select(ok)
         more = None
-        self.weak_ = False
-        self.oof_f1_ = None
         if sel is not None:
-            self.weak_, self.oof_f1_ = (sel[3], sel[4])
+            self.weak_ = sel[3]
         elif self.task == "binary" and self.cfg.weak_f1 > 0.0:
             yo, fo = _oof_paths(
                 self.cfg, Pv[configs[ci][0]], paths, ci, k_idx + 1, ALPHA_GRID[ai], folds, y, h0
             )
-            self.oof_f1_ = _f1(yo, fo >= 0.0)
-            if self.oof_f1_ < self.cfg.weak_f1:
+            if _f1(yo, fo >= 0.0) < self.cfg.weak_f1:
                 self.weak_ = True
                 c0, k0, a0 = np.unravel_index(int(np.argmin(loss)), loss.shape)
                 lb = loss_f[:, c0, k0, a0]
@@ -1572,7 +1493,7 @@ class _RuleBooster:
         def spec_of(l):
             return specs[int(cols[l])]
 
-        return (P, ai, alpha_ratio, ci, cols, depth, k_star, spec_of, var_of, vocab)
+        return (P, ai, alpha_ratio, ci, cols, depth, k_star, spec_of, var_of)
 
     def _extend(
         self,
@@ -1598,10 +1519,6 @@ class _RuleBooster:
         extended = False
         depth_s = depth
         k_final = k_star
-        self.ext_gain_ = None
-        self.ext_wins_ = None
-        self.ext_loo_ = False
-        self.loo_gain_ = None
         if (
             self.task == "regression"
             and self.cfg.ext_rules > self.cfg.max_rules
@@ -1669,8 +1586,6 @@ class _RuleBooster:
                     or (float(le.min()) < loss_e[k_e, a_e] * (1.0 + 0.0005))
                 ):
                     break
-            self.ext_gain_ = gain
-            self.ext_wins_ = wins
             if (
                 k_e + 1 > self.cfg.max_rules
                 and float(loss_e[k_e, a_e]) < base_l * (1.0 - EXT_TOL)
@@ -1710,10 +1625,6 @@ class _RuleBooster:
                     ok_h = loss_h <= best_h * (1.0 + SELECT_TOL) + 1e-12
                     k_h = int(np.flatnonzero(ok_h.any(axis=1))[0])
                     a_h = int(np.argmin(np.where(ok_h[k_h], loss_h[k_h], np.inf)))
-                    self.loo_gain_ = 1.0 - float(loss_h[k_h, a_h]) / max(
-                        float(loss_e[k_e, a_e]), 1e-300
-                    )
-                    self.ext_loo_ = True
                     for fi in range(len(folds)):
                         paths[fi][ci] = loo_paths[fi]
                     k_star = k_h + 1
@@ -1724,19 +1635,6 @@ class _RuleBooster:
                     n_fold = float(np.mean([len(tr) for tr, _ in folds]))
                     k_final = int(min(self.cfg.ext_rules, round(k_star * n / max(n_fold, 1.0))))
         self.extended_ = extended
-        self.diag_ = {
-            "ext": int(extended),
-            "loo": int(self.ext_loo_),
-            "ks": int(k_star),
-            "ew": self.ext_wins_,
-            "k": int(k_final),
-            "lg": None if self.loo_gain_ is None else round(self.loo_gain_, 4),
-        }
-        if self.es_ is not None:
-            self.diag_["es"] = list(self.es_)
-            self.diag_["s1"] = self.diag_s1_
-            if self.s1_refined_ is not None:
-                self.diag_["rf"] = int(self.s1_refined_["refined"])
         return (alpha_ratio, depth_s, extended, k_final, k_star)
 
     def _try_swaps(
@@ -1959,12 +1857,10 @@ class _RuleBooster:
                 ALPHA_GEN * scale,
                 depth2=depth_s,
                 switch=self.cfg.max_rules,
-                loo_from=0 if self.ext_loo_ else None,
+                loo_from=0 if self.loo_allowed else None,
             )
         elif hb_f is not None:
-            rules = list(
-                _grow_steps(self.cfg, ctx, y, depth, k_star, ALPHA_GEN * scale, hb_f, force=True)
-            )
+            rules = list(_grow_steps(self.cfg, ctx, y, depth, k_star, ALPHA_GEN * scale, hb_f))
         else:
             rules = self._grow(ctx, y, depth, k_star, ALPHA_GEN * scale)
         if rules and use_swaps:
@@ -1978,7 +1874,6 @@ class _RuleBooster:
             scale_c = float(np.mean([len(tr) for tr, _ in folds])) * h0
         alpha_c = alpha_ratio * scale_c
         Q = None
-        refined = False
         if refine_iter > 0:
             lay = _layout(rules, spec_of)
             if np.any(lay["kind"] != MISSING):
@@ -2008,7 +1903,6 @@ class _RuleBooster:
                     self.specs_ = new_specs
                     self.rules_ = new_rules
                     Q = Qr[:, [0] + [k + 1 for k in keep]]
-                    refined = True
         if Q is None:
             R = _rule_matrix(P, rules)
             Q = np.column_stack([np.ones(n), R])
@@ -2016,7 +1910,7 @@ class _RuleBooster:
             remap = {l: i for i, l in enumerate(used)}
             self.specs_ = [specs[int(cols[l])] for l in used]
             self.rules_ = [tuple(remap[l] for l in r) for r in rules]
-        return (Q, alpha_c, alpha_f, refined, scale, scale_c)
+        return (Q, alpha_c, alpha_f, scale, scale_c)
 
     def _final_conclusions(
         self,
@@ -2025,30 +1919,18 @@ class _RuleBooster:
         alpha_c,
         alpha_f,
         alpha_mult,
-        alpha_ratio,
-        dual_folds,
-        fidx,
-        folds,
-        h0,
         keep_designs,
-        lazy,
         n,
         scale,
         scale_c,
         slope_form,
         slope_lo,
         slope_ratio,
-        tsk_designs,
         y,
     ):
         """Conclusions on all rows."""
         theta = None
         K = Q.shape[1] - 1
-        self.zstats_ = None
-        self.rstats_ = None
-        self.form_ = RAW
-        self.centred_ = False
-        self.slopes_ = None
         if slope_ratio is not None:
             zs = _z_stats(X)
             rs = _rank_stats(X)
@@ -2059,44 +1941,17 @@ class _RuleBooster:
             if self.task == "regression":
                 lam_f = slope_ratio * scale
                 if keep_designs:
-                    hi = scale_c / scale
-                    grams = []
-
-                    def press_pick(lo):
-                        fac, pick = (hi, -1)
-                        if lo < hi * (1.0 - 1e-09):
-                            if not grams:
-                                grams.append(Mf @ Mf.T / (alpha_c * alpha_mult))
-                                grams.append(_slope_gram(Mf, Zf, Mf, Zf, C))
-                            A0, Sg = grams
-                            m_ = int(math.ceil(math.log(hi / lo) / math.log(PRESS_STEP))) + 1
-                            best_p = np.inf
-                            for j, fq in enumerate(
-                                np.exp(np.linspace(math.log(hi), math.log(lo), m_))
-                            ):
-                                pr = _press(A0 + Sg / (slope_ratio * float(fq) * scale), y)
-                                if np.isfinite(pr) and pr < best_p:
-                                    best_p, fac, pick = (pr, float(fq), j)
-                        return (fac, pick)
-
-                    fac, pick = press_pick(slope_lo)
-                    if pick > 0 and lazy is not None:
-                        slope_lo = self._exact_lo(
-                            X,
-                            y,
-                            folds,
-                            fidx,
-                            tsk_designs,
-                            dual_folds[slope_form],
-                            lazy,
-                            alpha_ratio,
-                            h0,
-                        )
-                        fac, pick = press_pick(slope_lo)
-                        self.diag_["lo_exact"] = 1
+                    hi = fac = scale_c / scale
+                    if slope_lo < hi * (1.0 - 1e-09):
+                        A0 = Mf @ Mf.T / (alpha_c * alpha_mult)
+                        Sg = _slope_gram(Mf, Zf, Mf, Zf, C)
+                        m_ = int(math.ceil(math.log(hi / slope_lo) / math.log(PRESS_STEP))) + 1
+                        best_p = np.inf
+                        for fq in np.exp(np.linspace(math.log(hi), math.log(slope_lo), m_)):
+                            pr = _press(A0 + Sg / (slope_ratio * float(fq) * scale), y)
+                            if np.isfinite(pr) and pr < best_p:
+                                best_p, fac = (pr, float(fq))
                     lam_f = slope_ratio * fac * scale
-                    if self.extrap_ is not None:
-                        self.extrap_.append(round(fac, 3))
                 th = None
                 if 1 + K + K * dd > n:
                     th = _dual_ridge_coef(Mf, Zf, C, y, alpha_c * alpha_mult, lam_f, PEN0)
@@ -2140,19 +1995,12 @@ class _RuleBooster:
             theta = _refit(self.cfg, Q, y, pen, theta0)
         return theta
 
-    def _store(
-        self, X, alpha_ratio, depth, refine_iter, refined, slope_ratio, theta, use_swaps, vocab
-    ):
+    def _store(self, X, alpha_ratio, slope_ratio, theta):
         """Fitted attributes, exact merge of the rules."""
         self.bias_ = float(theta[0])
         self.weights_ = np.array(theta[1:], dtype=np.float64)
         self.slope_ratio_ = slope_ratio if self.slopes_ is not None else None
-        self.diag_["sl"] = self.slope_ratio_
-        self.diag_["xt"] = self.extrap_
         self.n_rules_ = int(len(self.rules_))
-        self.max_conditions_ = int(max(len(r) for r in self.rules_))
-        self.n_ramp_rules_ = self.n_rules_
-        self.c_labels_ = None
         if self.cfg.merge_rules and self.slopes_ is None and self.n_rules_ > 1:
             comp = _compact(self.specs_, self.rules_, self.weights_, self.bias_)
             if comp is not None and len(comp[1]) < self.n_rules_:
@@ -2166,12 +2014,7 @@ class _RuleBooster:
                 if same:
                     self.c_labels_, self.c_rules_, self.c_weights_, self.c_bias_ = comp
                     self.n_rules_ = int(len(self.c_rules_))
-                    self.max_conditions_ = int(max(len(r) for r in self.c_rules_))
-        self.depth_ = int(depth)
         self.alpha_ratio_ = float(alpha_ratio)
-        self.vocab_ = "coarse" if vocab == COARSE else "fine"
-        self.swapped_ = bool(use_swaps)
-        self.refine_iter_ = int(refine_iter) if refined else 0
 
     def decision_function(self, X):
         X = np.asarray(X, dtype=np.float64)
