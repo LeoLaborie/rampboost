@@ -36,6 +36,9 @@ uv run ruff format
 The tests train real models, so they take several minutes. If you change `docs/figures/ramp.py`, run
 `uv run --group docs python docs/figures/ramp.py` and commit the new image.
 
+If a change alters what the code in the README or the guide prints, run
+`uv run python tests/test_readme.py --write` and read the diff before you commit it.
+
 `tests/test_reference.py` compares nine small models with recorded outputs. If a change is meant to
 alter models, record them again with `uv run python tests/test_reference.py --write` and say so in
 the changelog.
