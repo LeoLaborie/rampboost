@@ -104,3 +104,25 @@ class _Choices:
     refine_steps: int = 0  # steps of the optimiser; 0 leaves the ends alone
     refine_checks: tuple = ()  # the numbers of steps that were compared
     fold_ends: list = field(default_factory=list)  # per fold: None, or (layout, ends per check)
+
+
+@dataclass
+class _Formulas:
+    """What ``_SlopeSelector.run`` returns: the linear formulas chosen by cross-validation.
+
+    In the tables, a form is a pair: what the slopes multiply (``RAW``, ``RANK`` or ``BOTH``), and
+    whether it is centred. A choice is a number: 0 for no slopes, else 1 + the place of its
+    penalty ratio in ``slope_grid``.
+    """
+
+    weight_factor: float  # multiplies the penalty of the weights
+    approximate: dict  # per form: places in ``used_folds`` with less precise outputs
+    dual_folds: dict  # per form: folds with less precise outputs too
+    used_folds: list  # the folds that have rules
+    outputs: dict  # outputs[form][place in used_folds][choice]: held-out predictions
+    choose_again: bool  # whether the penalty of the slopes is chosen again on all rows
+    choices: dict  # choices[form][0]: the best choice
+    form: tuple
+    lowest_factor: float  # with choose_again: the lowest factor to try for this penalty
+    ratio: float | None  # penalty ratio of the slopes; None if the rules have no slopes
+    designs: dict  # designs[fold]: what ``_tsk_exact`` needs to compute an output again

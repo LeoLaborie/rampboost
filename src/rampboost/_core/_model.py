@@ -1,3 +1,32 @@
+"""The model, and the steps of ``fit`` from top to bottom.
+
+Rule k has a membership m_k(x), from 0 to 1: the product of the memberships of its conditions. It
+also has a weight w_k and, if linear formulas help, slopes v_k. The output for a row x is
+
+    F(x) = b + sum of m_k(x) (w_k + v_k'z(x))
+
+where z(x) holds the columns of x on a standard scale, their ranks, or both. In regression, F(x)
+is the prediction. In classification, 1 / (1 + exp(-F(x))) is the probability of class 1.
+
+A regression model can have two more parts, both built from rules:
+
+    R(x) = a F(x) + c exp(F2(x))              F2 is a second model like F, fitted to log(y)
+    prediction = s R(x) + t G(x)              G is a Gaussian process (see ``_kernel.py``)
+
+``_fit_rules`` finds F. First, a cross-validation makes the choices, one after the other: the
+number of rules, their penalty, and which improvements to use. Then the rules are searched again on
+all rows with these choices. ``fit`` then tries the two other parts, on the same folds.
+
+Main names:
+
+- X, y: the training rows (n rows) and their targets, 0 or 1 in classification;
+- M: the memberships, rows x rules. Q is M with a column of ones in front;
+- Z: the values of z(x), rows x inputs;
+- C: rules x inputs. Slopes can apply to z(x) - C[k] instead of z(x), which changes what the penalty
+  on the slopes means;
+- penalty: what multiplies the squares of the weights in the loss.
+"""
+
 import math
 
 import numpy as np
@@ -36,7 +65,6 @@ from ._config import (
     GP_ROOM,
     GP_TRIM,
     GP_WMAX,
-    HATS_MAX,
     HIGH,
     LOG_CLIP,
     LOG_TOL,
@@ -50,23 +78,10 @@ from ._config import (
     REFINE_WIN,
     _counted,
 )
-from ._greedy import _depths, _grow
-from ._grow import (
-    _grow_steps,
-    _swap,
-)
-from ._hat import _big_hb, _hat_design
+from ._greedy import _depths, _grow, _weight_penalties
+from ._grow import _grow_steps, _swap
 from ._kernel import _gp_fit, _gp_stats, _gp_values
-from ._labels import (
-    _cond_data,
-    _cond_design,
-    _cond_mu,
-    _context,
-    _Ctx,
-    _label_values,
-    _layout,
-    _rule_matrix,
-)
+from ._labels import _cond_data, _cond_design, _cond_mu, _label_values, _rule_matrix
 from ._linalg import _gemm_tile, _ridge_solve
 from ._loss import _bias0, _f1_threshold, _refit
 from ._paths import _extend
@@ -74,833 +89,733 @@ from ._race import _cross_validate
 from ._refine import _refine_path, _refined_loss
 from ._rulebase import _compact, _compact_values
 from ._slopes import _SlopeSelector
-from ._training import _Choices, _Training
+from ._training import _Choices, _Formulas, _Training
 from ._validation import _folds, _heldout_loss, _oof_pipeline
 
 
 class _RuleBooster:
+    """One model. ``cfg`` is a ``_Settings``.
+
+    ``fit`` sets these attributes:
+
+    - ``specs_``: the conditions, as ``(column, kind, a, b, membership of a missing value)``;
+    - ``rules_``: the rules, as tuples of places in ``specs_``;
+    - ``bias_``, ``weights_``, ``slopes_``: b, w and v. ``slopes_`` is None without formulas;
+    - ``form_``, ``zstats_``, ``rstats_``: how to compute z(x);
+    - ``c_labels_``, ``c_rules_``, ``c_weights_``, ``c_bias_``: the same F with fewer rules, once
+      the rules on the same columns are merged. None if this does not apply;
+    - ``threshold_``: predict class 1 if F(x) is at least this value;
+    - ``log_target_``: whether the exponential part is used. ``log_model_`` is F2, ``log_factor_``
+      is c, ``add_weight_`` is a, and F2(x) is kept between ``log_lo_`` and ``log_hi_``;
+    - ``gp_``: the Gaussian process G or None, and ``gp_w_ = (s, t)``;
+    - ``n_rules_``: the number of rules of all parts together.
+    """
+
     def __init__(self, cfg):
         self.cfg = cfg
         self.task = cfg.task
         self.seed = cfg.seed
+        # Rules
+        self.big_reg_ = False  # regression with many rows
+        self.loo_allowed = True  # leave-one-out errors in longer paths
+        self.setting_ = None  # the chosen (vocabulary, depth)
+        self.extended_ = False
+        self.weak_ = False
+        self.threshold_ = 0.0
+        self.c_labels_ = None
+        # Linear formulas
         self.slopes_ = None
         self.form_ = RAW
         self.centred_ = False
         self.zstats_ = None
         self.rstats_ = None
-        self.threshold_ = 0.0
-        self.weak_ = False
-        self.c_labels_ = None
+        # Exponential part. Its mode is "log" (it replaces F) or "stack" (it is added to F).
         self.log_target_ = False
         self.log_model_ = None
         self.log_mode_ = "log"
         self.add_weight_ = 0.0
-        self.oof_ = None
-        self.cfg_ = None
-        self.extended_ = False
-        self.loo_allowed = True
+        # Prototype rules
         self.gp_ = None
         self.gp_w_ = (1.0, 0.0)
+        # Regression: held-out predictions, one array per fold, of F and then of R
+        self.oof_ = None
         self.coof_ = None
-        self.big_reg_ = False
-
-    def _rctx(self, Xr, Pr, var_of, cols, specs):
-        ctx = _Ctx(_context(self.cfg, Pr, var_of))
-        if self.task == "regression" and self.big_reg_:
-            sp = [specs[int(c)] for c in cols]
-            hb = _hat_design(Xr, Pr, sp)
-            if hb[0].shape[1] <= HATS_MAX * len(sp):
-                ctx.hb = hb
-        return ctx
-
-    def _slope_curve(self, X, y, folds, fold_M, form, tot1, alpha_r, h0):
-        """Lower end of the final slope penalty range (factor of the validated ratio):
-        pooled held-out optimum with conclusions fitted on n_fold / n of each fold's
-        rows against the one at n_fold rows (tot1), continued one such step."""
-        n = len(y)
-        f_c, cen_c = form
-        tots = np.zeros(len(self.cfg.slope_grid))
-        for fi, (tr, va) in enumerate(folds):
-            Mtr, Mva, zs, rs = fold_M[fi]
-            m_sub = int(max(min(round(len(tr) * len(tr) / float(n)), len(tr)), 2))
-            Zall = _slope_inputs(X[tr], f_c, zs, rs)
-            Zva = _slope_inputs(X[va], f_c, zs, rs)
-            for rep in range(EXTRAP_REPS):
-                rng = np.random.default_rng([self.seed, 104729, fi, rep])
-                idx = np.sort(rng.permutation(len(tr))[:m_sub])
-                Ms = Mtr[idx]
-                Zs = Zall[idx]
-                ys = y[tr][idx]
-                C = _centres(Ms, Zs) if cen_c else None
-                al = alpha_r * m_sub * h0
-                A0 = Ms @ Ms.T / al
-                B0 = Mva @ Ms.T / al
-                S = _slope_gram(Ms, Zs, Ms, Zs, C)
-                Sv = _slope_gram(Mva, Zva, Ms, Zs, C)
-                for s_i, lr in enumerate(self.cfg.slope_grid):
-                    lam = lr * m_sub * h0
-                    fv = _dual_ridge(A0 + S / lam, ys, B0 + Sv / lam)
-                    tots[s_i] += float(np.sum((y[va] - fv) ** 2))
-        return self._slope_lo(tots, tot1, folds, n)
-
-    def _slope_lo(self, tots, tot1, folds, n):
-        n_fold = float(np.mean([len(tr) for tr, _ in folds]))
-        if not (np.all(np.isfinite(tots)) and np.all(np.isfinite(tot1))):
-            return n_fold / n
-        xs = np.log(np.array(self.cfg.slope_grid, dtype=np.float64))
-        l1 = _curve_opt(xs, tot1)
-        ls = _curve_opt(xs, tots)
-        return float(min(max(math.exp(l1 - ls), EXTRAP_MIN), n_fold / n))
 
     def fit(self, X, y, groups=None):
+        """Fit all parts. ``groups``: rows of a group are never split by a fold."""
         X = np.asarray(X, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64).ravel()
         _gemm_tile.cache_clear()  # it depends on the number of threads of this fit
         folds = _folds(self.cfg, y, groups)
         self._fit_rules(X, y, folds)
-        if self.cfg.gp_on and self.task == "regression" and (self.coof_ is not None):
-            self._fit_kernel(X, y, folds)
+        if self.oof_ is not None and not self.extended_ and np.all(np.isfinite(y)):
+            self.coof_ = self.oof_
+            if self.cfg.log_target and float(y.min()) > 0.0:
+                self._try_exponential_part(X, y, folds)
+            if self.cfg.gp_on:
+                self._try_prototypes(X, y, folds)
         return self
 
-    def _fit_kernel(self, X, y, folds):
-        """Learns the kernel member and stacks it with the rule model (docstring)."""
-        m_max = int(min(GP_PROTO, self.cfg.stack_rules - int(self.n_rules_)))
-        if m_max < GP_ROOM or not np.all(np.isfinite(y)):
-            return
-        if len(self.coof_) != len(folds):
-            return
-        st = _gp_stats(X)
-        yv = np.concatenate([y[va] for _, va in folds])
-        C = np.concatenate(self.coof_)
-        if not np.all(np.isfinite(C)):
-            return
-        sse_c = float(np.sum((yv - C) ** 2))
+    # ---- The rules and their weights: F
 
-        def learn(prior):
-            number = GP_PRIOR.index(prior) + 1
-            self.cfg.monitor.step(f"prototype rules: setting {number} of {len(GP_PRIOR)}")
-            return _gp_fit(X, y, st, m_max, None, GP_ITER, self.seed, prior, self.cfg.monitor)
-
-        def held(cand, prior, iters, cut):
-            parts = []
-            part = 0.0
-            for tr, va in folds:
-                mf = _gp_fit(
-                    X[tr],
-                    y[tr],
-                    st,
-                    m_max,
-                    cand["theta"],
-                    iters,
-                    self.seed,
-                    prior,
-                    self.cfg.monitor,
-                )
-                if mf is None:
-                    break
-                parts.append(_gp_values(mf, X[va]))
-                part += float(np.sum((y[va] - parts[-1]) ** 2))
-                if part > cut * (1.0 + 1e-09):
-                    break
-            if len(parts) < len(folds):
-                return None
-            Gc = np.concatenate(parts)
-            if not np.all(np.isfinite(Gc)):
-                return None
-            return (float(np.sum((yv - Gc) ** 2)), Gc)
-
-        cands = {}
-        order = GP_PRIOR
-        best = None
-        if len(y) > GP_NMAX:
-            rank = []
-            for p in GP_PRIOR:
-                cands[p] = learn(p)
-                r = None if cands[p] is None else held(cands[p], p, 0, math.inf)
-                if r is not None:
-                    rank.append((r[0], GP_PRIOR.index(p), p, r[1]))
-            if rank:
-                top = min(rank, key=lambda q: q[:2])
-                best = (top[0], cands[top[2]], top[3])
-                order = []
-        for prior in order:
-            if prior not in cands:
-                cands[prior] = learn(prior)
-            cand = cands[prior]
-            if cand is None:
-                continue
-            cut = GP_TRIM * sse_c if best is None else min(best[0], GP_TRIM * sse_c)
-            r = held(cand, prior, GP_FOLD_ITER, cut)
-            if r is None:
-                continue
-            if best is None or r[0] < best[0]:
-                best = (r[0], cand, r[1])
-        if best is None:
-            return
-        sse_g, mem, G = best
-        n_p = int(len(mem["U"]))
-        if not sse_g <= GP_TRIM * sse_c:
-            return
-        try:
-            wv, _ = nnls(np.column_stack([C, G]), yv)
-        except NUMERICAL_ERRORS as error:
-            self.cfg.monitor.failed("weight of the prototype rules", error)
-            return
-        wc, wg = (float(wv[0]), float(wv[1]))
-        if not (np.isfinite(wc) and np.isfinite(wg) and (wg > 0.0)):
-            return
-        if wg > GP_WMAX:
-            wg = GP_WMAX
-            wc = max(0.0, float(C @ (yv - wg * G)) / max(float(C @ C), 1e-300))
-        self.gp_ = mem
-        self.gp_w_ = (wc, wg)
-        if wc > 0.0:
-            self.n_rules_ = int(self.n_rules_ + n_p)
-        else:
-            self.n_rules_ = n_p
-
-    def _fit_rules(self, X, y, folds):
-        self._fit_core(X, y, folds)
-        if (
-            self.task == "regression"
-            and self.oof_
-            and (not self.extended_)
-            and (len(self.oof_) == len(folds))
-        ):
-            self.coof_ = [self.oof_[fi] for fi in range(len(self.oof_))]
-        if not (
-            self.task == "regression"
-            and self.cfg.log_target
-            and self.oof_
-            and (not self.extended_)
-            and np.all(np.isfinite(y))
-            and (float(y.min()) > 0.0)
-        ):
-            return self
-        ly = np.log(y)
-        self.cfg.monitor.step("trying a model of the logarithm of the target")
-        alt = _RuleBooster(self.cfg)
-        alt.loo_allowed = False
-        alt._fit_core(X, ly, folds, cfg=self.cfg_)
-        if not alt.oof_:
-            return self
-        common = [fi for fi in sorted(self.oof_) if fi in alt.oof_]
-        if len(common) < len(folds):
-            return self
-        lo = float(ly.min())
-        hi = float(ly.max())
-        marg = LOG_CLIP * max(hi - lo, 1e-12)
-        e_l = [np.exp(np.clip(alt.oof_[fi], lo - marg, hi + marg)) for fi in common]
-        yv = [y[folds[fi][1]] for fi in common]
-        ee = sum(float(e @ e) for e in e_l)
-        if not ee > 0.0:
-            return self
-        fac = sum((float(e @ t) for e, t in zip(e_l, yv))) / ee
-        if not (np.isfinite(fac) and fac > 0.0):
-            return self
-        sse_a = np.array([float(np.sum((t - self.oof_[fi]) ** 2)) for fi, t in zip(common, yv)])
-        tot_a = float(sse_a.sum())
-        cands = [
-            (
-                "log",
-                (0.0, fac),
-                np.array([float(np.sum((t - fac * e) ** 2)) for e, t in zip(e_l, yv)]),
-            )
-        ]
-        if self.n_rules_ + alt.n_rules_ <= self.cfg.stack_rules:
-            D = np.column_stack(
-                [np.concatenate([self.oof_[fi] for fi in common]), np.concatenate(e_l)]
-            )
-            wv = np.linalg.lstsq(D, np.concatenate(yv), rcond=None)[0]
-            if np.all(np.isfinite(wv)) and wv[0] > 0.0 and (wv[1] > 0.0):
-                wa, wb = (float(wv[0]), float(wv[1]))
-                cands.append(
-                    (
-                        "stack",
-                        (wa, wb),
-                        np.array(
-                            [
-                                float(np.sum((t - wa * self.oof_[fi] - wb * e) ** 2))
-                                for fi, e, t in zip(common, e_l, yv)
-                            ]
-                        ),
-                    )
-                )
-        best = None
-        for mode, wts, sse in cands:
-            tot = float(sse.sum())
-            wins = float(np.mean(sse < sse_a))
-            if (
-                tot < tot_a * (1.0 - LOG_TOL)
-                and wins >= LOG_WIN
-                and (best is None or tot < best[2])
-            ):
-                best = (mode, wts, tot)
-        if best is None:
-            return self
-        mode, (wa, wb), _ = best
-        self.log_target_ = True
-        self.log_model_ = alt
-        self.log_mode_ = mode
-        self.add_weight_ = float(wa)
-        self.log_factor_ = float(wb)
-        self.log_lo_ = lo - marg
-        self.log_hi_ = hi + marg
-        self.coof_ = [wa * self.oof_[fi] + wb * e for fi, e in zip(common, e_l)]
-        if mode == "stack":
-            self.n_rules_ = int(self.n_rules_ + alt.n_rules_)
-        else:
-            self.n_rules_ = int(alt.n_rules_)
-        return self
-
-    def _fit_core(self, X, y, folds, cfg=None):
-        n = len(y)
-        self.big_reg_ = self.task == "regression" and n > BIG_REG_ROWS
+    def _fit_rules(self, X, y, folds, setting=None):
+        """Fit F. ``setting`` is the (vocabulary, depth) to use. None: compare them all."""
+        self.big_reg_ = self.task == "regression" and len(y) > BIG_REG_ROWS
         training = _Training(self.cfg, X, y, folds, self.big_reg_)
-        specs, vocabs, h0 = training.conditions, training.vocabularies, training.row_curvature
         # The mean of a constant target is rounded: the residuals are noise, not exact zeros.
         constant = self.task == "regression" and bool(np.all(y == y[0]))
-        if constant or not vocabs:
-            self.specs_ = [(0, HIGH, 0.0, 1.0, 0.5)]
-            self.rules_ = [(0,)]
-            self.bias_ = float(y[0]) if constant else _bias0(self.cfg, y)
-            self.weights_ = np.zeros(1)
-            self.n_rules_ = 1
-            return self
-        configs = [(v, dpt) for v in vocabs for dpt in self.cfg.depths]
-        if cfg is not None and tuple(cfg) in configs:
-            configs = [tuple(cfg)]
-        self.cfg.monitor.step(
-            f"cross-validating rule paths: {n} rows, {_counted(len(specs), 'candidate condition')}, "
-            f"{_counted(len(configs), 'setting')}, {len(folds)} folds"
+        if constant or not training.vocabularies:
+            self._store_constant(float(y[0]) if constant else _bias0(self.cfg, y))
+            return
+        step = self.cfg.monitor.step
+
+        # Choices, on the held-out rows
+        choices = self._choose_paths(training, setting)
+        step("trying rule swaps")
+        self._choose_swaps(training, choices)
+        step("moving the ends of the ramps")
+        self._choose_ends(training, choices)
+        self._choose_threshold(training, choices)
+        formulas = self._choose_formulas(training, choices)
+        self._keep_held_out(training, choices, formulas)
+
+        # The model, on all rows
+        step("fitting the final rules on all rows")
+        Q = self._find_rules(training, choices)
+        self._fit_weights(training, choices, formulas, Q)
+        self._merge_rules(X)
+
+    def _store_constant(self, output):
+        """The same output for all rows, with one rule of weight 0."""
+        self.specs_ = [(0, HIGH, 0.0, 1.0, 0.5)]
+        self.rules_ = [(0,)]
+        self.weights_ = np.zeros(1)
+        self.bias_ = output
+        self.n_rules_ = 1
+
+    # ---- Choices, on the held-out rows
+
+    def _choose_paths(self, training, setting):
+        """Choose the setting, the number of rules and their penalty (see ``_paths.py``)."""
+        cfg = self.cfg
+        settings = [(v, depth) for v in training.vocabularies for depth in cfg.depths]
+        if setting in settings:
+            settings = [setting]
+        cfg.monitor.step(
+            f"cross-validating rule paths: {len(training.y)} rows, "
+            f"{_counted(len(training.conditions), 'candidate condition')}, "
+            f"{_counted(len(settings), 'setting')}, {len(training.folds)} folds"
         )
-        paths, (setting, last, ratio, self.weak_) = _cross_validate(training, configs)
-        vocab, depth = self.cfg_ = configs[setting]
+        paths, (best, last, ratio, self.weak_) = _cross_validate(training, settings)
+        self.setting_ = vocabulary, depth = settings[best]
+        size = last + 1
         choices = _Choices(
-            vocabulary=vocab,
+            vocabulary=vocabulary,
             depth=depth,
-            size=last + 1,
+            size=size,
             ratio=ALPHA_GRID[ratio],
-            fold_rules=[rules[setting][: last + 1] for rules in paths.rules],
+            fold_rules=[rules[best][:size] for rules in paths.rules],
             late_depth=depth,
-            final_size=last + 1,
+            final_size=size,
         )
-        self.cfg.monitor.step(
-            f"chosen: {_counted(choices.size, 'rule')}, at most {_counted(depth, 'condition')} each"
+        cfg.monitor.step(
+            f"chosen: {_counted(size, 'rule')}, at most {_counted(depth, 'condition')} each"
         )
-        _extend(training, paths, choices, setting, ratio, self.loo_allowed)
-        self.extended_ = extended = choices.extended
-        alpha_ratio, depth_s = choices.ratio, choices.late_depth
-        k_star, k_final = choices.size, choices.final_size
-        P, cols = training.memberships[vocab], training.numbers[vocab]
-        var_of = training.columns[vocab]
+        _extend(training, paths, choices, best, ratio, self.loo_allowed)
+        self.extended_ = choices.extended
+        return choices
 
-        def spec_of(l):
-            return specs[int(cols[l])]
-
-        self.cfg.monitor.step("trying rule swaps")
-        fold_rules, use_swaps = self._try_swaps(
-            P, X, alpha_ratio, cols, depth_s, folds, h0, choices.fold_rules, specs, var_of, y
-        )
-        self.cfg.monitor.step("moving the ends of the ramps")
-        checks, fold_ab, refine_iter = self._choose_refinement(
-            X, alpha_ratio, fold_rules, folds, h0, spec_of, y
-        )
-        self._decision_threshold(
-            P, X, alpha_ratio, checks, fold_ab, fold_rules, folds, h0, refine_iter, y
-        )
-        (
-            alpha_mult,
-            appr,
-            dual_folds,
-            fidx,
-            fstore,
-            keep_designs,
-            picks,
-            slope_form,
-            slope_lo,
-            slope_ratio,
-            tsk_designs,
-        ) = self._choose_slopes(
-            P, X, alpha_ratio, checks, extended, fold_ab, fold_rules, folds, h0, n, refine_iter, y
-        )
-        self._keep_oof(
-            P,
-            X,
-            alpha_ratio,
-            appr,
-            checks,
-            dual_folds,
-            extended,
-            fidx,
-            fold_ab,
-            fold_rules,
-            folds,
-            fstore,
-            h0,
-            picks,
-            refine_iter,
-            slope_form,
-            slope_ratio,
-            tsk_designs,
-            y,
-        )
-        self.cfg.monitor.step("fitting the final rules on all rows")
-        Q, alpha_c, alpha_f, scale, scale_c = self._final_rules(
-            P,
-            X,
-            alpha_ratio,
-            cols,
-            depth,
-            depth_s,
-            extended,
-            folds,
-            h0,
-            k_final,
-            k_star,
-            keep_designs,
-            n,
-            refine_iter,
-            spec_of,
-            specs,
-            use_swaps,
-            var_of,
-            y,
-        )
-        theta = self._final_conclusions(
-            Q,
-            X,
-            alpha_c,
-            alpha_f,
-            alpha_mult,
-            keep_designs,
-            n,
-            scale,
-            scale_c,
-            slope_form,
-            slope_lo,
-            slope_ratio,
-            y,
-        )
-        self._store(X, alpha_ratio, slope_ratio, theta)
-        return self
-
-    def _try_swaps(self, P, X, alpha_ratio, cols, depth_s, folds, h0, fold_base, specs, var_of, y):
-        """Rule exchanges, kept if they lower the held-out loss."""
-        fold_swap = [list(r) for r in fold_base]
-        use_swaps = False
-        base_tot, swap_tot, changed = (0.0, 0.0, False)
-        for fi, (tr, va) in enumerate(folds):
-            rules0 = fold_base[fi]
-            if not rules0:
+    def _choose_swaps(self, training, choices):
+        """Swap the weakest rules of each fold for better ones (see ``_swap``). Keep the swaps if
+        the held-out loss gets lower."""
+        memberships = training.memberships[choices.vocabulary]
+        y = training.y
+        before = after = 0.0
+        swapped = []
+        for rules, (train, held_out) in zip(choices.fold_rules, training.folds):
+            if not rules:
+                swapped.append(rules)
                 continue
-            alpha = alpha_ratio * len(tr) * h0
-            ctx = self._rctx(X[tr], P[tr], var_of, cols, specs)
-            rules1 = _swap(
-                self.cfg,
-                ctx,
-                y[tr],
-                rules0,
-                depth_s,
-                alpha,
-                hb=_big_hb(self.cfg, X[tr], P[tr], cols, specs),
-            )
-            fold_swap[fi] = rules1
-            if rules1 != rules0:
-                changed = True
-                base_tot += _heldout_loss(self.cfg, P, rules0, tr, va, y, alpha)
-                swap_tot += _heldout_loss(self.cfg, P, rules1, tr, va, y, alpha)
-        use_swaps = bool(changed and swap_tot < base_tot)
-        fold_rules = fold_swap if use_swaps else fold_base
-        return (fold_rules, use_swaps)
+            penalty = choices.ratio * len(train) * training.row_curvature
+            context = training.context(choices.vocabulary, train)
+            basis = training.ramp_basis(choices.vocabulary, context, train)
+            new = _swap(self.cfg, context, y[train], rules, choices.late_depth, penalty, hb=basis)
+            swapped.append(new)
+            if new != rules:
+                fold = (train, held_out, y, penalty)
+                before += _heldout_loss(self.cfg, memberships, rules, *fold)
+                after += _heldout_loss(self.cfg, memberships, new, *fold)
+        if after < before:
+            choices.swaps = True
+            choices.fold_rules = swapped
 
-    def _choose_refinement(self, X, alpha_ratio, fold_rules, folds, h0, spec_of, y):
-        """How far the label bounds are moved."""
-        refine_iter = 0
-        checks = tuple(int(c) for c in self.cfg.refine_checks)
-        fold_ab = [None] * len(folds)
-        if len(checks) > 1 and checks[0] == 0 and (max(checks) > 0):
-            per_fold = []
-            elig = [
-                fi
-                for fi in range(len(folds))
-                if fold_rules[fi] and np.any(_layout(fold_rules[fi], spec_of)["kind"] != MISSING)
+    def _choose_ends(self, training, choices):
+        """Choose how far to move the ends of the ramps.
+
+        In each fold, an optimiser moves the ends to lower the training loss. ``refine_checks``
+        lists numbers of steps, starting with 0. The one with the lowest held-out loss is chosen,
+        among those that beat 0 steps by ``REFINE_TOL``, and in ``REFINE_WIN`` of the folds.
+        """
+        cfg, X, y = self.cfg, training.X, training.y
+        checks = tuple(int(steps) for steps in cfg.refine_checks)
+        choices.refine_checks = checks
+        choices.fold_ends = [None] * len(training.folds)
+        if len(checks) < 2 or checks[0] != 0 or max(checks) <= 0:
+            return
+        layouts = {}
+        for fold, rules in enumerate(choices.fold_rules):
+            if rules:
+                layout = training.layout(choices.vocabulary, rules)
+                if np.any(layout["kind"] != MISSING):  # there are ends to move
+                    layouts[fold] = layout
+        losses = []  # one row per fold, one column per check
+        wins = np.zeros(len(checks) - 1)  # folds where each check after the first beats 0 steps
+        for done, (fold, layout) in enumerate(layouts.items()):
+            train, held_out = training.folds[fold]
+            alpha = choices.ratio * len(train) * training.row_curvature
+            penalties = _weight_penalties(len(choices.fold_rules[fold]) + 1, alpha)
+            # Skip the checks that can no longer win enough folds.
+            most_wins = (wins + (len(layouts) - done)) / len(layouts)
+            useful = [True, *(not share < REFINE_WIN for share in most_wins)]
+            last = max(steps for steps, is_useful in zip(checks, useful) if is_useful)
+            ends = _refine_path(cfg, X[train], y[train], layout, penalties, checks, upto=last)
+            choices.fold_ends[fold] = (layout, ends)
+            row = [
+                _refined_loss(cfg, X, layout, a, b, train, held_out, y, penalties)
+                if is_useful
+                else np.inf
+                for (a, b), is_useful in zip(ends, useful)
             ]
-            wins_c = np.zeros(len(checks) - 1)
-            for j_, fi in enumerate(elig):
-                tr, va = folds[fi]
-                rules_f = fold_rules[fi]
-                lay = _layout(rules_f, spec_of)
-                alpha = alpha_ratio * len(tr) * h0
-                pen = np.full(len(rules_f) + 1, alpha)
-                pen[0] = PEN0
-                live_c = [
-                    c == 0 or not (wins_c[c - 1] + (len(elig) - j_)) / len(elig) < REFINE_WIN
-                    for c in range(len(checks))
-                ]
-                upto = max(checks[c] for c in range(len(checks)) if live_c[c])
-                ab = _refine_path(self.cfg, X[tr], y[tr], lay, pen, checks, upto=upto)
-                fold_ab[fi] = (lay, ab)
-                per_fold.append(
-                    [
-                        _refined_loss(self.cfg, X, lay, a, b, tr, va, y, pen)
-                        if live_c[c]
-                        else np.inf
-                        for c, (a, b) in enumerate(ab)
-                    ]
-                )
-                r_ = per_fold[-1]
-                wins_c += np.array([r_[c] < r_[0] for c in range(1, len(checks))])
-                if np.all((wins_c + (len(elig) - j_ - 1)) / len(elig) < REFINE_WIN):
-                    per_fold = []
-                    break
-            if per_fold:
-                Lf = np.array(per_fold)
-                tot = Lf.sum(axis=0)
-                best_c, best_t = (0, float(tot[0]))
-                for c in range(1, len(checks)):
-                    wins = float(np.mean(Lf[:, c] < Lf[:, 0]))
-                    if (
-                        np.isfinite(tot[c])
-                        and tot[c] < tot[0] * (1.0 - REFINE_TOL)
-                        and (wins >= REFINE_WIN)
-                        and (tot[c] < best_t)
-                    ):
-                        best_c, best_t = (c, float(tot[c]))
-                refine_iter = checks[best_c]
-        return (checks, fold_ab, refine_iter)
+            losses.append(row)
+            wins += np.array([loss < row[0] for loss in row[1:]])
+            if np.all((wins + (len(layouts) - done - 1)) / len(layouts) < REFINE_WIN):
+                return
+        if not losses:
+            return
+        losses = np.array(losses)
+        total = losses.sum(axis=0)
+        best = 0
+        for check in range(1, len(checks)):
+            share = float(np.mean(losses[:, check] < losses[:, 0]))
+            if (
+                np.isfinite(total[check])
+                and total[check] < total[0] * (1.0 - REFINE_TOL)
+                and share >= REFINE_WIN
+                and total[check] < total[best]
+            ):
+                best = check
+        choices.refine_steps = checks[best]
 
-    def _decision_threshold(
-        self, P, X, alpha_ratio, checks, fold_ab, fold_rules, folds, h0, refine_iter, y
-    ):
-        """Threshold of a weak classifier."""
-        self.threshold_ = 0.0
+    def _choose_threshold(self, training, choices):
+        """Weak classifier: choose the threshold on F for the F1 score averaged over both classes,
+        from the held-out outputs. Else it stays at 0, which is a probability of one half."""
         if self.task == "binary" and self.weak_:
-            yo, fo = _oof_pipeline(
-                self.cfg, X, P, fold_rules, fold_ab, refine_iter, checks, folds, y, alpha_ratio, h0
-            )
-            self.threshold_ = _f1_threshold(yo, fo)
+            self.threshold_ = _f1_threshold(*self._held_out(training, choices))
 
-    def _choose_slopes(
-        self, P, X, alpha_ratio, checks, extended, fold_ab, fold_rules, folds, h0, n, refine_iter, y
-    ):
-        """Linear conclusions: form and penalty."""
-        return _SlopeSelector(self).run(
-            P, X, alpha_ratio, checks, extended, fold_ab, fold_rules, folds, h0, n, refine_iter, y
+    def _held_out(self, training, choices):
+        """Targets and outputs of the held-out rows, fold after fold, for rules without slopes."""
+        return _oof_pipeline(
+            self.cfg,
+            training.X,
+            training.memberships[choices.vocabulary],
+            choices.fold_rules,
+            choices.fold_ends,
+            choices.refine_steps,
+            choices.refine_checks,
+            training.folds,
+            training.y,
+            choices.ratio,
+            training.row_curvature,
         )
 
-    def _keep_oof(
-        self,
-        P,
-        X,
-        alpha_ratio,
-        appr,
-        checks,
-        dual_folds,
-        extended,
-        fidx,
-        fold_ab,
-        fold_rules,
-        folds,
-        fstore,
-        h0,
-        picks,
-        refine_iter,
-        slope_form,
-        slope_ratio,
-        tsk_designs,
-        y,
-    ):
-        """Held-out predictions for the later stages."""
-        if self.task == "regression" and (self.cfg.log_target or self.cfg.gp_on):
-            if slope_ratio is not None and len(fidx) == len(folds):
-                c_f = picks[slope_form][0]
-                for pos in (
-                    ()
-                    if extended and self.loo_allowed
-                    else sorted(
-                        p_ for p_ in appr[slope_form] if fidx[p_] not in dual_folds[slope_form]
-                    )
-                ):
-                    res = _tsk_exact(
-                        self.cfg,
-                        X,
-                        y,
-                        folds[fidx[pos]],
-                        tsk_designs[fidx[pos]],
-                        slope_form,
-                        [c_f],
-                        alpha_ratio,
-                        h0,
-                    )
-                    fstore[slope_form][pos][c_f] = res[c_f][1]
-                if dual_folds.get(slope_form) and (not (extended and self.loo_allowed)):
-                    for pos, fi in enumerate(fidx):
-                        if fi in dual_folds[slope_form]:
-                            res = _tsk_exact(
-                                self.cfg,
-                                X,
-                                y,
-                                folds[fi],
-                                tsk_designs[fi],
-                                slope_form,
-                                [c_f],
-                                alpha_ratio,
-                                h0,
-                            )
-                            fstore[slope_form][pos][c_f] = res[c_f][1]
-                self.oof_ = {fi: np.array(fr[c_f]) for fi, fr in zip(fidx, fstore[slope_form])}
-            else:
-                _, fo = _oof_pipeline(
-                    self.cfg,
-                    X,
-                    P,
-                    fold_rules,
-                    fold_ab,
-                    refine_iter,
-                    checks,
-                    folds,
-                    y,
-                    alpha_ratio,
-                    h0,
-                )
-                cuts = np.cumsum([len(va) for _, va in folds])[:-1]
-                self.oof_ = {fi: f_ for fi, f_ in enumerate(np.split(fo, cuts))}
+    def _choose_formulas(self, training, choices):
+        """Choose whether the rules get slopes, on which inputs, and their penalty."""
+        return _Formulas(
+            *_SlopeSelector(self).run(
+                training.memberships[choices.vocabulary],
+                training.X,
+                choices.ratio,
+                choices.refine_checks,
+                choices.extended,
+                choices.fold_ends,
+                choices.fold_rules,
+                training.folds,
+                training.row_curvature,
+                len(training.y),
+                choices.refine_steps,
+                training.y,
+            )
+        )
 
-    def _final_rules(
-        self,
-        P,
-        X,
-        alpha_ratio,
-        cols,
-        depth,
-        depth_s,
-        extended,
-        folds,
-        h0,
-        k_final,
-        k_star,
-        keep_designs,
-        n,
-        refine_iter,
-        spec_of,
-        specs,
-        use_swaps,
-        var_of,
-        y,
-    ):
-        """Rules and label bounds on all rows."""
-        scale = n * h0
-        ctx = self._rctx(X, P, var_of, cols, specs)
-        hb_f = _big_hb(self.cfg, X, P, cols, specs)
-        if extended:
+    def _keep_held_out(self, training, choices, formulas):
+        """Regression: keep the held-out predictions of F, to compare and mix it with the other
+        parts."""
+        if self.task != "regression" or not (self.cfg.log_target or self.cfg.gp_on):
+            return
+        folds = training.folds
+        if formulas.ratio is None or len(formulas.used_folds) < len(folds):
+            _, outputs = self._held_out(training, choices)
+            cuts = np.cumsum([len(held_out) for _, held_out in folds])[:-1]
+            self.oof_ = np.split(outputs, cuts)
+            return
+        form = formulas.form
+        best = formulas.choices[form][0]
+        self.oof_ = []
+        for place, fold in enumerate(formulas.used_folds):
+            output = formulas.outputs[form][place][best]
+            rounded = place in formulas.approximate[form] or fold in formulas.dual_folds[form]
+            # These predictions are not used after longer paths with leave-one-out errors.
+            if rounded and not (choices.extended and self.loo_allowed):
+                exact = _tsk_exact(
+                    self.cfg,
+                    training.X,
+                    training.y,
+                    folds[fold],
+                    formulas.designs[fold],
+                    form,
+                    [best],
+                    choices.ratio,
+                    training.row_curvature,
+                )
+                output = exact[best][1]
+            self.oof_.append(np.array(output))
+
+    def _slope_curve(self, X, y, folds, fold_designs, form, losses, penalty_ratio, row_curvature):
+        """How much lower the penalty ratio of the slopes could be on all rows than in the folds.
+
+        The best ratio changes with the number of rows. ``losses`` are the held-out losses of each
+        ratio of ``slope_grid``, for models fitted on the n_fold training rows of the folds. Here,
+        models are fitted on random samples of n_fold * n_fold / n of these rows. The step between
+        the two best ratios is then expected again from n_fold rows to n rows.
+
+        Returns a factor for the chosen ratio, from ``EXTRAP_MIN`` to n_fold / n. The last value
+        gives the same penalty as in the folds.
+        """
+        n = len(y)
+        inputs, centred = form
+        grid = self.cfg.slope_grid
+        sample_losses = np.zeros(len(grid))
+        for fold, (train, held_out) in enumerate(folds):
+            M_train, M_held_out, zstats, rstats = fold_designs[fold]
+            size = int(max(min(round(len(train) * len(train) / float(n)), len(train)), 2))
+            Z_train = _slope_inputs(X[train], inputs, zstats, rstats)
+            Z_held_out = _slope_inputs(X[held_out], inputs, zstats, rstats)
+            for repeat in range(EXTRAP_REPS):
+                rng = np.random.default_rng([self.seed, 104729, fold, repeat])
+                sample = np.sort(rng.permutation(len(train))[:size])
+                M, Z = M_train[sample], Z_train[sample]
+                C = _centres(M, Z) if centred else None
+                # Ridge regression written with products between rows: see _dual_ridge
+                penalty = penalty_ratio * size * row_curvature
+                products = M @ M.T / penalty
+                products_held_out = M_held_out @ M.T / penalty
+                slopes = _slope_gram(M, Z, M, Z, C)
+                slopes_held_out = _slope_gram(M_held_out, Z_held_out, M, Z, C)
+                for place, ratio in enumerate(grid):
+                    slope_penalty = ratio * size * row_curvature
+                    output = _dual_ridge(
+                        products + slopes / slope_penalty,
+                        y[train][sample],
+                        products_held_out + slopes_held_out / slope_penalty,
+                    )
+                    sample_losses[place] += float(np.sum((y[held_out] - output) ** 2))
+        n_fold = float(np.mean([len(train) for train, _ in folds]))
+        if not (np.all(np.isfinite(sample_losses)) and np.all(np.isfinite(losses))):
+            return n_fold / n
+        log_grid = np.log(np.array(grid, dtype=np.float64))
+        step = _curve_opt(log_grid, losses) - _curve_opt(log_grid, sample_losses)
+        return float(min(max(math.exp(step), EXTRAP_MIN), n_fold / n))
+
+    # ---- The model, on all rows
+
+    def _find_rules(self, training, choices):
+        """Search the rules again on all rows. Set ``specs_`` and ``rules_``, and return Q."""
+        cfg, y = self.cfg, training.y
+        vocabulary = choices.vocabulary
+        memberships = training.memberships[vocabulary]
+        curvature = training.curvature(len(y))
+        context = training.context(vocabulary)
+        basis = training.ramp_basis(vocabulary, context)
+        if choices.extended:
             rules = _grow(
-                self.cfg,
-                ctx,
+                cfg,
+                context,
                 y,
-                _depths(depth, self.cfg.max_rules, depth_s, k_final),
-                ALPHA_GEN * scale,
+                _depths(choices.depth, cfg.max_rules, choices.late_depth, choices.final_size),
+                ALPHA_GEN * curvature,
                 leave_one_out=self.loo_allowed,
                 many_rows=self.big_reg_,
             )
-        elif hb_f is not None:
-            rules = list(_grow_steps(self.cfg, ctx, y, depth, k_star, ALPHA_GEN * scale, hb_f))
+        elif basis is not None:  # classification with many rows
+            sizes = (choices.depth, choices.size)
+            rules = list(_grow_steps(cfg, context, y, *sizes, ALPHA_GEN * curvature, basis))
         else:
-            rules = _grow(
-                self.cfg, ctx, y, [depth] * k_star, ALPHA_GEN * scale, many_rows=self.big_reg_
-            )
-        if rules and use_swaps:
-            rules = _swap(self.cfg, ctx, y, rules, depth_s, alpha_ratio * scale, hb=hb_f)
+            depths = [choices.depth] * choices.size
+            rules = _grow(cfg, context, y, depths, ALPHA_GEN * curvature, many_rows=self.big_reg_)
+        penalty = choices.ratio * curvature
+        if rules and choices.swaps:
+            rules = _swap(cfg, context, y, rules, choices.late_depth, penalty, hb=basis)
         if not rules:
-            corr = (y - y.mean()) @ (P - P.mean(axis=0))
-            rules = [(int(np.argmax(np.abs(corr))),)]
-        alpha_f = alpha_ratio * scale
-        scale_c = scale
-        if keep_designs:
-            scale_c = float(np.mean([len(tr) for tr, _ in folds])) * h0
-        alpha_c = alpha_ratio * scale_c
-        Q = None
-        if refine_iter > 0:
-            lay = _layout(rules, spec_of)
-            if np.any(lay["kind"] != MISSING):
-                pen = np.full(len(rules) + 1, alpha_f)
-                pen[0] = PEN0
-                a, b = _refine_path(self.cfg, X, y, lay, pen, (refine_iter,))[0]
-                Xc, obs = _cond_data(X, lay["var"])
-                mu, fill = _cond_mu(Xc, obs, lay["kind"], a, b)
-                Qr, _ = _cond_design(mu, lay["slot"])
-                spread = Qr.max(axis=0) - Qr.min(axis=0)
-                keep = [k for k in range(len(rules)) if spread[k + 1] > 1e-09]
-                if keep and np.all(np.isfinite(Qr)):
-                    new_specs, new_rules = ([], [])
-                    for k in keep:
-                        idx = []
-                        for s_ in range(len(rules[k])):
-                            c = int(lay["slot"][k, s_])
-                            kd = int(lay["kind"][c])
-                            j = int(lay["var"][c])
-                            if kd == MISSING:
-                                spec = (j, MISSING, 0.0, 1.0, 0.0)
-                            else:
-                                spec = (j, kd, float(a[c]), float(b[c]), float(fill[c]))
-                            idx.append(len(new_specs))
-                            new_specs.append(spec)
-                        new_rules.append(tuple(idx))
-                    self.specs_ = new_specs
-                    self.rules_ = new_rules
-                    Q = Qr[:, [0] + [k + 1 for k in keep]]
-        if Q is None:
-            R = _rule_matrix(P, rules)
-            Q = np.column_stack([np.ones(n), R])
-            used = sorted({l for r in rules for l in r})
-            remap = {l: i for i, l in enumerate(used)}
-            self.specs_ = [specs[int(cols[l])] for l in used]
-            self.rules_ = [tuple(remap[l] for l in r) for r in rules]
-        return (Q, alpha_c, alpha_f, scale, scale_c)
+            # The condition that varies most with the target
+            covariances = (y - y.mean()) @ (memberships - memberships.mean(axis=0))
+            rules = [(int(np.argmax(np.abs(covariances))),)]
+        if choices.refine_steps > 0:
+            Q = self._move_ends(training, choices, rules, penalty)
+            if Q is not None:
+                return Q
+        used = sorted({place for rule in rules for place in rule})
+        numbers = training.numbers[vocabulary]
+        self.specs_ = [training.conditions[int(numbers[place])] for place in used]
+        self.rules_ = [tuple(used.index(place) for place in rule) for rule in rules]
+        return np.column_stack([np.ones(len(y)), _rule_matrix(memberships, rules)])
 
-    def _final_conclusions(
-        self,
-        Q,
-        X,
-        alpha_c,
-        alpha_f,
-        alpha_mult,
-        keep_designs,
-        n,
-        scale,
-        scale_c,
-        slope_form,
-        slope_lo,
-        slope_ratio,
-        y,
-    ):
-        """Conclusions on all rows."""
-        theta = None
-        K = Q.shape[1] - 1
-        if slope_ratio is not None:
-            zs = _z_stats(X)
-            rs = _rank_stats(X)
-            Zf = _slope_inputs(X, slope_form[0], zs, rs)
-            Mf = Q[:, 1:]
-            C = _centres(Mf, Zf) if slope_form[1] else None
-            dd = Zf.shape[1]
-            if self.task == "regression":
-                lam_f = slope_ratio * scale
-                if keep_designs:
-                    hi = fac = scale_c / scale
-                    if slope_lo < hi * (1.0 - 1e-09):
-                        A0 = Mf @ Mf.T / (alpha_c * alpha_mult)
-                        Sg = _slope_gram(Mf, Zf, Mf, Zf, C)
-                        m_ = int(math.ceil(math.log(hi / slope_lo) / math.log(PRESS_STEP))) + 1
-                        best_p = np.inf
-                        for fq in np.exp(np.linspace(math.log(hi), math.log(slope_lo), m_)):
-                            pr = _press(A0 + Sg / (slope_ratio * float(fq) * scale), y)
-                            if np.isfinite(pr) and pr < best_p:
-                                best_p, fac = (pr, float(fq))
-                    lam_f = slope_ratio * fac * scale
-                th = None
-                if 1 + K + K * dd > n:
-                    th = _dual_ridge_coef(Mf, Zf, C, y, alpha_c * alpha_mult, lam_f, PEN0)
-                if th is None or not np.all(np.isfinite(th)):
-                    Qs = _tsk_design(Mf, Zf, C)
-                    th = _ridge_solve(
-                        Qs.T @ Qs, Qs.T @ y, _tsk_pen(K, dd, alpha_c * alpha_mult, lam_f)
-                    )
-            elif _primal(n, 1 + K + K * dd):
-                th0 = np.zeros(1 + K + K * dd)
-                th0[0] = _bias0(self.cfg, y)
-                pen_t = _tsk_pen(K, dd, alpha_f * alpha_mult, slope_ratio * scale)
-                if n >= BIG_ROWS:
-                    th = _plr(_tsk_design(Mf, Zf, C), y, pen_t, th0)
+    def _move_ends(self, training, choices, rules, penalty):
+        """Move the ends of the ramps, for the chosen number of steps. Each condition of each rule
+        moves on its own. Return Q, or None if there is nothing to move or if this fails."""
+        X, y = training.X, training.y
+        layout = training.layout(choices.vocabulary, rules)
+        if not np.any(layout["kind"] != MISSING):
+            return None
+        penalties = _weight_penalties(len(rules) + 1, penalty)
+        a, b = _refine_path(self.cfg, X, y, layout, penalties, (choices.refine_steps,))[0]
+        values, observed = _cond_data(X, layout["var"])
+        memberships, fill = _cond_mu(values, observed, layout["kind"], a, b)
+        Q, _ = _cond_design(memberships, layout["slot"])
+        spread = Q.max(axis=0) - Q.min(axis=0)
+        kept = [k for k in range(len(rules)) if spread[k + 1] > 1e-09]  # not constant
+        if not kept or not np.all(np.isfinite(Q)):
+            return None
+        self.specs_ = []
+        self.rules_ = []
+        for k in kept:
+            first = len(self.specs_)
+            for c in layout["slot"][k, : len(rules[k])].tolist():
+                column, kind = int(layout["var"][c]), int(layout["kind"][c])
+                if kind == MISSING:
+                    self.specs_.append((column, MISSING, 0.0, 1.0, 0.0))
                 else:
-                    th = _refit(self.cfg, _tsk_design(Mf, Zf, C), y, pen_t, th0)
-            else:
-                al = alpha_f * alpha_mult
-                lam = slope_ratio * scale
-                Kt = 1.0 / PEN0 + Mf @ Mf.T / al + _slope_gram(Mf, Zf, Mf, Zf, C) / lam
-                a_d = _klr_exact(Kt, y)
-                sl = (Mf * a_d[:, None]).T @ Zf / lam
-                if C is not None:
-                    sl -= (Mf.T @ a_d / lam)[:, None] * C
-                th = np.concatenate([[float(np.sum(a_d)) / PEN0], Mf.T @ a_d / al, sl.ravel()])
-            if np.all(np.isfinite(th)):
-                slopes = np.array(th[1 + K :].reshape(K, dd), dtype=np.float64)
-                theta = np.array(th[: 1 + K], dtype=np.float64)
-                if C is not None:
-                    theta[1:] -= np.sum(slopes * C, axis=1)
-                self.zstats_ = zs
-                self.rstats_ = rs
-                self.form_ = int(slope_form[0])
-                self.centred_ = bool(slope_form[1])
-                self.slopes_ = slopes
-        if self.slopes_ is None:
-            pen = np.full(Q.shape[1], alpha_c)
-            pen[0] = PEN0
-            theta0 = np.zeros(Q.shape[1])
-            theta0[0] = _bias0(self.cfg, y)
-            theta = _refit(self.cfg, Q, y, pen, theta0)
-        return theta
+                    self.specs_.append((column, kind, float(a[c]), float(b[c]), float(fill[c])))
+            self.rules_.append(tuple(range(first, len(self.specs_))))
+        return Q[:, [0] + [k + 1 for k in kept]]
 
-    def _store(self, X, alpha_ratio, slope_ratio, theta):
-        """Fitted attributes, exact merge of the rules."""
+    def _fit_weights(self, training, choices, formulas, Q):
+        """Fit the intercept, the weights and the slopes on all rows."""
+        y = training.y
+        n_rows = len(y)
+        if formulas.choose_again:
+            n_rows = float(np.mean([len(train) for train, _ in training.folds]))
+        penalty = choices.ratio * training.curvature(n_rows)
+        theta = None
+        if formulas.ratio is not None:
+            theta = self._fit_formulas(training, formulas, Q[:, 1:], penalty)
+        if theta is None:
+            start = np.zeros(Q.shape[1])
+            start[0] = _bias0(self.cfg, y)
+            theta = _refit(self.cfg, Q, y, _weight_penalties(Q.shape[1], penalty), start)
         self.bias_ = float(theta[0])
         self.weights_ = np.array(theta[1:], dtype=np.float64)
-        self.slope_ratio_ = slope_ratio if self.slopes_ is not None else None
-        self.n_rules_ = int(len(self.rules_))
-        if self.cfg.merge_rules and self.slopes_ is None and self.n_rules_ > 1:
-            comp = _compact(self.specs_, self.rules_, self.weights_, self.bias_)
-            if comp is not None and len(comp[1]) < self.n_rules_:
-                F0 = self.decision_function(X)
-                Fc = _compact_values(X, comp[0], comp[1], comp[2], comp[3])
-                same = np.all(np.isfinite(Fc)) and float(np.max(np.abs(Fc - F0))) <= COMPACT_TOL * (
-                    1.0 + float(np.max(np.abs(F0)))
-                )
-                if same and self.task == "binary":
-                    same = bool(np.all((Fc >= self.threshold_) == (F0 >= self.threshold_)))
-                if same:
-                    self.c_labels_, self.c_rules_, self.c_weights_, self.c_bias_ = comp
-                    self.n_rules_ = int(len(self.c_rules_))
-        self.alpha_ratio_ = float(alpha_ratio)
+        self.n_rules_ = len(self.rules_)
+        self.alpha_ratio_ = float(choices.ratio)
+        self.slope_ratio_ = formulas.ratio if self.slopes_ is not None else None
+
+    def _fit_formulas(self, training, formulas, M, penalty):
+        """Fit the weights and the slopes together. Set the slopes, and return b and the weights.
+        Return None if the result is not finite.
+
+        This is a ridge or logistic regression on the columns 1, m_k and m_k (z_j - C_kj), for all
+        rules k and inputs j.
+        """
+        X, y = training.X, training.y
+        n, n_rules = M.shape
+        inputs, centred = formulas.form
+        zstats, rstats = _z_stats(X), _rank_stats(X)
+        Z = _slope_inputs(X, inputs, zstats, rstats)
+        C = _centres(M, Z) if centred else None
+        n_inputs = Z.shape[1]
+        n_unknowns = 1 + n_rules + n_rules * n_inputs
+        penalty = penalty * formulas.weight_factor
+        curvature = training.curvature(n)
+        theta = None
+        if self.task == "regression":
+            factor = self._slope_factor(training, formulas, M, Z, C, penalty)
+            slope_penalty = formulas.ratio * factor * curvature
+            if n_unknowns > n:
+                theta = _dual_ridge_coef(M, Z, C, y, penalty, slope_penalty, PEN0)
+            if theta is None or not np.all(np.isfinite(theta)):
+                design = _tsk_design(M, Z, C)
+                penalties = _tsk_pen(n_rules, n_inputs, penalty, slope_penalty)
+                theta = _ridge_solve(design.T @ design, design.T @ y, penalties)
+        else:
+            slope_penalty = formulas.ratio * curvature
+            if _primal(n, n_unknowns):
+                design = _tsk_design(M, Z, C)
+                penalties = _tsk_pen(n_rules, n_inputs, penalty, slope_penalty)
+                start = np.zeros(n_unknowns)
+                start[0] = _bias0(self.cfg, y)
+                if n >= BIG_ROWS:
+                    theta = _plr(design, y, penalties, start)
+                else:
+                    theta = _refit(self.cfg, design, y, penalties, start)
+            else:
+                theta = self._fit_logistic_by_rows(M, Z, C, y, penalty, slope_penalty)
+        if not np.all(np.isfinite(theta)):
+            return None
+        weights = np.array(theta[: 1 + n_rules], dtype=np.float64)
+        self.slopes_ = np.array(theta[1 + n_rules :].reshape(n_rules, n_inputs), dtype=np.float64)
+        if centred:
+            # m (w + v'(z - C)) = m ((w - v'C) + v'z)
+            weights[1:] -= np.sum(self.slopes_ * C, axis=1)
+        self.form_, self.centred_ = int(inputs), bool(centred)
+        self.zstats_, self.rstats_ = zstats, rstats
+        return weights
+
+    def _fit_logistic_by_rows(self, M, Z, C, y, penalty, slope_penalty):
+        """Logistic regression with one unknown per row, for more columns than rows.
+
+        With D the matrix of columns, P their penalties and K = D P^-1 D', the best unknowns a
+        give the outputs K a and the weights P^-1 D'a.
+        """
+        products = 1.0 / PEN0 + M @ M.T / penalty + _slope_gram(M, Z, M, Z, C) / slope_penalty
+        a = _klr_exact(products, y)
+        slopes = (M * a[:, None]).T @ Z / slope_penalty
+        if C is not None:
+            slopes -= (M.T @ a / slope_penalty)[:, None] * C
+        return np.concatenate([[float(np.sum(a)) / PEN0], M.T @ a / penalty, slopes.ravel()])
+
+    def _slope_factor(self, training, formulas, M, Z, C, penalty):
+        """What to multiply the chosen penalty ratio of the slopes by, on all rows.
+
+        It is 1, except after longer paths. Then, factors are tried from n_fold / n (the same
+        penalty as in the folds) down to the one that ``_slope_curve`` returned. The best one has
+        the lowest leave-one-out error.
+        """
+        if not formulas.choose_again:
+            return 1.0
+        y, n = training.y, len(training.y)
+        highest = best = float(np.mean([len(train) for train, _ in training.folds])) / n
+        lowest = formulas.lowest_factor
+        if not lowest < highest * (1.0 - 1e-09):
+            return best
+        products = M @ M.T / penalty
+        slopes = _slope_gram(M, Z, M, Z, C)
+        number = int(math.ceil(math.log(highest / lowest) / math.log(PRESS_STEP))) + 1
+        best_error = np.inf
+        for factor in np.exp(np.linspace(math.log(highest), math.log(lowest), number)).tolist():
+            slope_penalty = formulas.ratio * factor * training.curvature(n)
+            error = _press(products + slopes / slope_penalty, y)
+            if np.isfinite(error) and error < best_error:
+                best, best_error = factor, error
+        return best
+
+    def _merge_rules(self, X):
+        """Without slopes, merge the rules that use the same columns. The merged model is kept if
+        it has fewer rules and gives the same outputs on the training rows, up to rounding."""
+        if not self.cfg.merge_rules or self.slopes_ is not None or self.n_rules_ < 2:
+            return
+        merged = _compact(self.specs_, self.rules_, self.weights_, self.bias_)
+        if merged is None or not len(merged[1]) < self.n_rules_:
+            return
+        before = self.decision_function(X)
+        after = _compact_values(X, *merged)
+        limit = COMPACT_TOL * (1.0 + float(np.max(np.abs(before))))
+        if not np.all(np.isfinite(after)) or not float(np.max(np.abs(after - before))) <= limit:
+            return
+        if self.task == "binary" and np.any(
+            (after >= self.threshold_) != (before >= self.threshold_)
+        ):
+            return
+        self.c_labels_, self.c_rules_, self.c_weights_, self.c_bias_ = merged
+        self.n_rules_ = len(self.c_rules_)
+
+    # ---- The other parts of a regression model
+
+    def _try_exponential_part(self, X, y, folds):
+        """Try c exp(F2(x)), where F2 is a second model like F, fitted to log(y).
+
+        On the held-out rows, it can replace F, with the best factor c, or be added to F, with the
+        best weights a and c. It is used if this lowers the squared error by ``LOG_TOL``, and in
+        ``LOG_WIN`` of the folds.
+        """
+        self.cfg.monitor.step("trying a model of the logarithm of the target")
+        log_y = np.log(y)
+        second = _RuleBooster(self.cfg)
+        second.loo_allowed = False
+        second._fit_rules(X, log_y, folds, setting=self.setting_)
+        if second.oof_ is None:
+            return
+        low, high = float(log_y.min()), float(log_y.max())
+        margin = LOG_CLIP * max(high - low, 1e-12)
+        low, high = low - margin, high + margin
+        targets = [y[held_out] for _, held_out in folds]
+        firsts = self.oof_
+        powers = [np.exp(np.clip(output, low, high)) for output in second.oof_]
+        squares = sum(float(power @ power) for power in powers)
+        if not squares > 0.0:
+            return
+        factor = sum(float(power @ target) for power, target in zip(powers, targets)) / squares
+        if not (np.isfinite(factor) and factor > 0.0):
+            return
+        mixes = [("log", 0.0, factor)]
+        if self.n_rules_ + second.n_rules_ <= self.cfg.stack_rules:
+            columns = np.column_stack([np.concatenate(firsts), np.concatenate(powers)])
+            weights = np.linalg.lstsq(columns, np.concatenate(targets), rcond=None)[0]
+            if np.all(np.isfinite(weights)) and weights[0] > 0.0 and weights[1] > 0.0:
+                mixes.append(("stack", float(weights[0]), float(weights[1])))
+
+        def errors(a, c):
+            """The squared error in each fold."""
+            parts = zip(targets, firsts, powers)
+            return np.array([float(np.sum((t - a * f - c * p) ** 2)) for t, f, p in parts])
+
+        before = errors(1.0, 0.0)
+        best = None
+        lowest = float(before.sum()) * (1.0 - LOG_TOL)
+        for mode, a, c in mixes:
+            after = errors(a, c)
+            if float(after.sum()) < lowest and float(np.mean(after < before)) >= LOG_WIN:
+                best, lowest = (mode, a, c), float(after.sum())
+        if best is None:
+            return
+        self.log_mode_, self.add_weight_, self.log_factor_ = best
+        self.log_target_ = True
+        self.log_model_ = second
+        self.log_lo_, self.log_hi_ = low, high
+        a, c = self.add_weight_, self.log_factor_
+        self.coof_ = [a * first + c * power for first, power in zip(firsts, powers)]
+        self.n_rules_ = second.n_rules_ + (self.n_rules_ if self.log_mode_ == "stack" else 0)
+
+    def _try_prototypes(self, X, y, folds):
+        """Try a Gaussian process G, written as prototype rules (see ``_kernel.py``).
+
+        The prediction becomes s R(x) + t G(x). The weights s and t are positive or zero, and give
+        the lowest squared error on the held-out rows. t is at most ``GP_WMAX``.
+        """
+        most = min(GP_PROTO, self.cfg.stack_rules - self.n_rules_)
+        if most < GP_ROOM:
+            return
+        target = np.concatenate([y[held_out] for _, held_out in folds])
+        rules = np.concatenate(self.coof_)
+        if not np.all(np.isfinite(rules)):
+            return
+        limit = GP_TRIM * float(np.sum((target - rules) ** 2))
+        error, prototypes, output = self._best_prototypes(X, y, folds, most, limit)
+        if prototypes is None or not error <= limit:
+            return
+        try:
+            weights, _ = nnls(np.column_stack([rules, output]), target)
+        except NUMERICAL_ERRORS as failure:
+            self.cfg.monitor.failed("weight of the prototype rules", failure)
+            return
+        s, t = float(weights[0]), float(weights[1])
+        if not (np.isfinite(s) and np.isfinite(t) and t > 0.0):
+            return
+        if t > GP_WMAX:
+            t = GP_WMAX
+            s = max(0.0, float(rules @ (target - t * output)) / max(float(rules @ rules), 1e-300))
+        self.gp_ = prototypes
+        self.gp_w_ = (s, t)
+        self.n_rules_ = len(prototypes["U"]) + (self.n_rules_ if s > 0.0 else 0)
+
+    def _best_prototypes(self, X, y, folds, most, limit):
+        """Learn at most ``most`` prototype rules on all rows, with each prior of ``GP_PRIOR``.
+
+        Return the lowest squared error on the held-out rows, with the prototype rules and their
+        held-out outputs, or None in place of these two if nothing works.
+
+        In a fold, the widths start from those learned on all rows. With at most ``GP_NMAX`` rows,
+        they are learned again there, for a few steps, and priors with an error above ``limit``
+        are given up.
+        """
+        cfg = self.cfg
+        stats = _gp_stats(X)
+        target = np.concatenate([y[held_out] for _, held_out in folds])
+        learned = {}
+
+        def learn(prior):
+            number = GP_PRIOR.index(prior) + 1
+            cfg.monitor.step(f"prototype rules: setting {number} of {len(GP_PRIOR)}")
+            return _gp_fit(X, y, stats, most, None, GP_ITER, self.seed, prior, cfg.monitor)
+
+        def held_out_output(prior, steps, highest):
+            """The outputs of the folds, or None if the error is above ``highest``."""
+            widths = learned[prior]["theta"]
+            outputs = []
+            error = 0.0
+            for train, held_out in folds:
+                options = (widths, steps, self.seed, prior, cfg.monitor)
+                model = _gp_fit(X[train], y[train], stats, most, *options)
+                if model is None:
+                    return None
+                outputs.append(_gp_values(model, X[held_out]))
+                error += float(np.sum((y[held_out] - outputs[-1]) ** 2))
+                if error > highest * (1.0 + 1e-09):
+                    return None
+            output = np.concatenate(outputs)
+            return output if np.all(np.isfinite(output)) else None
+
+        best = (math.inf, None, None)
+        # Many rows: no more steps in the folds, unless this fails for all priors.
+        for steps in (0, GP_FOLD_ITER) if len(y) > GP_NMAX else (GP_FOLD_ITER,):
+            for prior in GP_PRIOR:
+                if prior not in learned:
+                    learned[prior] = learn(prior)
+                if learned[prior] is None:
+                    continue
+                highest = min(best[0], limit) if steps > 0 else math.inf
+                output = held_out_output(prior, steps, highest)
+                if output is None:
+                    continue
+                error = float(np.sum((target - output) ** 2))
+                if error < best[0]:
+                    best = (error, learned[prior], output)
+            if best[1] is not None:
+                break
+        return best
+
+    # ---- Predictions
 
     def decision_function(self, X):
+        """F(x) for each row."""
         X = np.asarray(X, dtype=np.float64)
         if self.c_labels_ is not None:
             return _compact_values(X, self.c_labels_, self.c_rules_, self.c_weights_, self.c_bias_)
-        cache = {}
-        F = np.full(X.shape[0], self.bias_)
         Z = None
         if self.slopes_ is not None:
             Z = _slope_inputs(X, self.form_, self.zstats_, self.rstats_)
-        for k, (rule, w) in enumerate(zip(self.rules_, self.weights_)):
-            m = np.ones(X.shape[0])
-            for l in rule:
-                if l not in cache:
-                    j, kind, a, b, fill = self.specs_[l]
-                    cache[l] = _label_values(X[:, j], kind, a, b, fill)
-                m = m * cache[l]
+        F = np.full(X.shape[0], self.bias_)
+        known = {}  # memberships of the conditions already met: rules can share them
+        for k, (rule, weight) in enumerate(zip(self.rules_, self.weights_)):
+            membership = np.ones(X.shape[0])
+            for place in rule:
+                if place not in known:
+                    column, kind, a, b, fill = self.specs_[place]
+                    known[place] = _label_values(X[:, column], kind, a, b, fill)
+                membership = membership * known[place]
             if Z is None:
-                F = F + w * m
+                F = F + weight * membership
             else:
-                F = F + m * (w + Z @ self.slopes_[k])
+                F = F + membership * (weight + Z @ self.slopes_[k])
         return F
 
-    def predict(self, X):
-        if self.gp_ is None:
-            return self._predict_rules(X)
-        wc, wg = self.gp_w_
-        out = wg * _gp_values(self.gp_, np.asarray(X, dtype=np.float64))
-        if wc > 0.0:
-            out = out + wc * self._predict_rules(X)
-        return out
-
     def _predict_rules(self, X):
+        """Without the prototype rules: R(x) in regression, 0 or 1 in classification."""
         if self.log_target_:
-            F = self.log_model_.decision_function(X)
-            out = self.log_factor_ * np.exp(np.clip(F, self.log_lo_, self.log_hi_))
+            F2 = np.clip(self.log_model_.decision_function(X), self.log_lo_, self.log_hi_)
+            output = self.log_factor_ * np.exp(F2)
             if self.log_mode_ == "stack":
-                out = out + self.add_weight_ * self.decision_function(X)
-            return out
+                output = output + self.add_weight_ * self.decision_function(X)
+            return output
         F = self.decision_function(X)
         if self.task == "regression":
             return F
         return (F >= self.threshold_).astype(int)
+
+    def predict(self, X):
+        """The prediction for each row: a number, or class 0 or 1."""
+        if self.gp_ is None:
+            return self._predict_rules(X)
+        s, t = self.gp_w_
+        output = t * _gp_values(self.gp_, np.asarray(X, dtype=np.float64))
+        if s > 0.0:
+            output = output + s * self._predict_rules(X)
+        return output
