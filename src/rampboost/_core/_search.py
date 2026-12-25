@@ -426,7 +426,6 @@ def _search_hb(
     if not big:
         Ut = np.ascontiguousarray(Ut)
         k1 = Ut.shape[0]
-    labs = aux["labs"]
     for level in range(2, depth + 1):
         if not beam:
             break

@@ -8,7 +8,7 @@ import math
 
 import numpy as np
 
-from ._core._config import HIGH, LOW, MISSING, RANK, RAW, SHAPE
+from ._core._config import HIGH, LOW, MISSING, RANK, RAW, SHAPE, _counted
 
 FORMAT_VERSION = 1
 _KINDS = {HIGH: "high", LOW: "low", MISSING: "missing", SHAPE: "shape"}
@@ -195,16 +195,11 @@ def rules_to_text(exported, two_values, had_missing, compact):
         lines.append("No rule: no feature lowered the cross-validation error.")
     if not compact:
         lines = [
-            f"Summary of a full model: {counted(count, 'rule')}, rounded and shortened.",
+            f"Summary of a full model: {_counted(count, 'rule')}, rounded and shortened.",
             "Exact model: export_rules(). Rules to check by hand: compact=True.",
             *lines,
         ]
     return "\n".join(lines)
-
-
-def counted(number, noun):
-    """For example "1 rule" or "2 rules"."""
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 def _is_prototype(rule):

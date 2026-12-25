@@ -116,6 +116,11 @@ SE_MULT = 1.0
 GP_ON = True
 
 
+def _counted(number, noun):
+    """For example "1 rule" or "2 rules"."""
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
 class _Monitor:
     """What the core tells its caller: progress lines and steps that failed."""
 

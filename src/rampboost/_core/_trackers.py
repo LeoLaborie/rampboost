@@ -694,5 +694,5 @@ def _sure_select(loss, err, thr, ethr, coarse_rows):
             raise
         mask = np.zeros(loss.shape, dtype=bool)
         mask[:, k_i, :] = u.mask
-        raise _Unsure(mask)
+        raise _Unsure(mask) from None
     return (int(c_i), k_i, int(a_i))

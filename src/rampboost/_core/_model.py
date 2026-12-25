@@ -70,6 +70,7 @@ from ._config import (
     SE_MULT,
     SELECT_TOL,
     VOCABS,
+    _counted,
     _Settings,
 )
 from ._grow import (
@@ -597,7 +598,6 @@ class BeamFuzzyRuleBoosting:
                     if stop_now(ci):
                         break
         rps.clear()
-        del est
         loss = np.zeros((nc, self.cfg.max_rules, na))
         loss_f = np.zeros((nf, nc, self.cfg.max_rules, na))
 
@@ -652,7 +652,7 @@ class BeamFuzzyRuleBoosting:
                 for ci in range(nc)
             }
         self.s1_run_ = (gens, paths, fams) if lean is None else None
-        for fi, (tr, va) in enumerate(folds if replay is None else []):
+        for fi, (tr, _) in enumerate(folds if replay is None else []):
             scale = len(tr) * h0
             ctxs, hbs, cbs = ({}, {}, {})
             for ci, (v, dpt) in enumerate(configs):
@@ -870,7 +870,7 @@ class BeamFuzzyRuleBoosting:
                 mask[ci, kk - ES_WIN : kk] = u.mask
                 if state["best"] is not None:
                     mask[state["best"]] = True
-                raise _Unsure(mask)
+                raise _Unsure(mask) from None
             slope = np.fmax((Lc[kk - ES_WIN - 1] - Lc[kk - 1]) / ES_WIN, 0.0)
             es = (Ec[kk - ES_WIN - 1] + Ec[kk - 1]) / ES_WIN
             try:
@@ -883,12 +883,12 @@ class BeamFuzzyRuleBoosting:
             except _Unsure as u:
                 if u.mask is None:
                     raise
-                raise open_cells((kk - 1, kk - ES_WIN - 1), u.mask)
+                raise open_cells((kk - 1, kk - ES_WIN - 1), u.mask) from None
 
         def stop_now(ci):
             return decide(lambda: can_stop(ci, decide(bar)))
 
-        for r_ in range(self.cfg.max_rules):
+        for _ in range(self.cfg.max_rules):
             live = [ci for ci in range(nc) if not stopped[ci] and done[ci] < self.cfg.max_rules]
             if not live:
                 break
@@ -1293,8 +1293,8 @@ class BeamFuzzyRuleBoosting:
         if cfg is not None and tuple(cfg) in configs:
             configs = [tuple(cfg)]
         self._step(
-            "cross-validating rule paths: %d rows, %d labels, %d setting%s, %d folds"
-            % (n, len(specs), len(configs), "" if len(configs) == 1 else "s", len(folds))
+            f"cross-validating rule paths: {n} rows, {_counted(len(specs), 'label')}, "
+            f"{_counted(len(configs), 'setting')}, {len(folds)} folds"
         )
         loss, loss_f, more, paths, sel = self._stage1(
             folds, Pv, X, configs, h0, members, n, specs, var_v, vocabs, y
@@ -1303,8 +1303,7 @@ class BeamFuzzyRuleBoosting:
             Pv, configs, folds, h0, loss, loss_f, members, more, paths, sel, specs, var_v, y
         )
         self._step(
-            "chosen: %d rule%s, at most %d condition%s each"
-            % (k_star, "" if k_star == 1 else "s", depth, "" if depth == 1 else "s")
+            f"chosen: {_counted(k_star, 'rule')}, at most {_counted(depth, 'condition')} each"
         )
         alpha_ratio, depth_s, extended, k_final, k_star = self._extend(
             P,
@@ -1680,7 +1679,7 @@ class BeamFuzzyRuleBoosting:
                 if self.loo_allowed:
                     loss_h = np.zeros((self.cfg.ext_rules, len(ALPHA_GRID)))
                     loo_paths = []
-                    for fi, (tr, va) in enumerate(folds):
+                    for tr, va in folds:
                         ytr = y[tr]
                         scale = len(tr) * h0
                         ctx = self._rctx(X[tr], P[tr], var_of, cols, specs)
