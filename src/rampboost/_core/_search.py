@@ -1,3 +1,51 @@
+"""The search for the next rule: a beam search over products of conditions.
+
+The problem. A model holds the constant and some rules, whose memberships are the columns of Q. A
+new rule is a product of up to ``depth`` conditions on different columns. There are far too many to
+try them all. Which one lowers the penalised loss most, once all weights are fitted again?
+
+A label is one candidate condition, such as high(2..5), given by its memberships phi_l on the rows.
+g holds the errors of the model, y - F in regression and y - p in classification. h holds the row
+weights, 1 in regression and p (1 - p) in classification, and H = diag(h). alpha is the ridge
+penalty of a rule. The simple version:
+
+    A = Q'HQ + D                                    D holds the penalties of the current weights
+    score(m) = (m'g)^2 / (m'Hm + alpha - m'HQ A^-1 Q'Hm)
+    size 1:  m = phi_l                              for every label l
+    size s:  m = m_b * phi_l                        for the rules b of the beam, l on a new column
+    allowed if   min_cov <= sum of m <= max_cov
+    beam   = the ``BEAM`` best, at most ``BEAM_CAP`` for the same columns
+    best_s = the best that is not in the model and brings something new (_novel)
+    best = best_1, then for each size s = 2, 3...:
+        best = best_s   if score(best_s) > (1 + ``DEPTH_PEN``) score(best)
+                                           + (s - size of best) ``DEPTH_CHI2`` noise
+
+What the score means. In regression it is the exact drop of ||y - F||^2 + penalties when the rule
+joins and all weights are fitted again. In classification it is twice the drop promised by the
+quadratic approximation of the log loss, which is close to the real drop but not equal to it. The
+last term of the denominator, the explained part, is what the current rules already explain of m.
+
+The caller can pass other errors as g. Regression models that grow past 100 rules can use
+leave-one-row-out errors (the error on each row, for weights fitted without it). The score is then
+no longer this exact drop.
+
+Why a margin for longer rules. ``DEPTH_CHI2`` is 2 log(``BEAM``), and ``noise`` is about the average
+score of a condition that has nothing to do with the target. The beam gives about ``BEAM`` times
+more candidates of size 2 than of size 1, so the luckiest of them scores higher for no good reason.
+
+Why a fast version. The explained part m'HQ A^-1 Q'Hm = ||U'm||^2, with U' from _ut, needs one
+product with all labels per rule of the beam and per column of Q. With tens of rules in the model it
+takes most of the time. Four ways to spend less:
+
+- float32 products, from size 2 on;
+- regression: sums kept from one search to the next (``cert``, ``inc``, and _search_hinc);
+- a smaller basis for the labels, see ``_hat.py`` (``hb``, _search_hb and _search_hinc);
+- classification: at the last size, stop if a bound proves that no candidate passes the margin.
+
+All read at most ``CANDIDATES_SCAN`` candidates per size from 2 on. ``tests/test_core_search.py``
+checks the meaning of the score, and that every variant finds a rule with the same score.
+"""
+
 import math
 
 import numpy as np
@@ -30,7 +78,11 @@ from ._linalg import _gemm_tile, _smm, _spm, _spv
 
 
 def _um(M, Ut):
-    """(U o m_b)' in float32 for every beam member, laid out as _search multiplies it."""
+    """The products U' diag(m_b) for every rule b of the beam, in float32.
+
+    ``M`` holds the memberships m_b, one per column. The result has the rows of U' for the first
+    rule, then for the second, and so on: multiplied by the labels, it gives U'(m_b * phi_l).
+    """
     nb, (k1, n) = (M.shape[1], Ut.shape)
     UM = np.empty((nb, k1, n), dtype=np.float32)
     np.multiply(np.ascontiguousarray(M.T)[:, None, :], Ut[None, :, :], out=UM, casting="unsafe")
@@ -62,14 +114,32 @@ def _search(
     haux=None,
     chb=None,
 ):
-    """Beam search of the non-redundant conjunction with the best orthogonal Newton
-    gain; deeper rules must beat shallower ones by the multiplicity allowance. With hb
-    (_hat_design), the products with the labels go through the basis. levels (a list,
-    no cert): the best after each level, i.e. what a search to that depth returns.
-    bar_skip: at the last level, when no candidate can beat the depth bar (certified by
-    bounds on the projections, haux: the hat Grams of hb; chb: a hat design used for
-    these bounds only), the exact products, the sort and _pick are skipped; the best is
-    the same."""
+    """Find the next rule. Returns (score, labels, memberships), or None if there is none.
+
+    The rule and its score are defined at the top of this file.
+
+        Phi, Phi2, Phi32    memberships of the labels (rows x labels), their squares, a float32 copy
+        cov1, var_of        sum of the memberships and column of the data, for each label
+        g, h                errors and row weights
+        Ut                  the matrix U' of _ut, for the explained parts
+        Z                   orthonormal basis of the constant and of the rules of the model, by rows
+        phi                 the noise of the margin for longer rules
+        alpha, depth        ridge penalty of a rule, largest number of conditions
+        min_cov, max_cov    limits for the sum of the memberships of a rule
+        chosen              the rules of the model, as tuples of labels
+
+    The other arguments choose a faster way to the same rule:
+
+        hb, haux    basis of the labels and its tables (_hat_design): products go through the basis
+        inc         _IncProj: explained parts kept, U' only gains rows
+        cert        _CertProj: explained parts kept, with estimates of their errors. Exact products
+                    replace them where the choice is in doubt. _CertFail if the doubt remains
+        novel       for each label, whether it is new and not in the model, if the caller knows
+        levels      a list that receives the best rule after each size: what a search with this size
+                    as its ``depth`` returns. Not with ``cert``
+        bar_skip    at the last size, stop as soon as no candidate can pass the margin
+        chb         a basis used for this proof only (_bar_rej)
+    """
     n, L = Phi.shape
     if cert is not None and (cert.fail >= CERT_FAIL or Ut.shape[0] < CERT_KMIN):
         if cert.fail >= CERT_FAIL:
@@ -120,6 +190,7 @@ def _search(
         levels.append(best)
     U = Ut.T
     k1 = U.shape[1]
+    # Each level adds one condition to the rules of the beam.
     for level in range(2, depth + 1):
         if not beam:
             break
@@ -134,6 +205,7 @@ def _search(
             MT = np.array([b[1] for b in beam])
             M = MT.T
             W = MT * MT * h
+            # At the last level in the basis, m'Hm waits: _hq_low may be enough.
             hq = (
                 None
                 if last and hb is not None and (haux is not None) and (hb[0].size <= HQ_LOW_MAX)
@@ -152,6 +224,8 @@ def _search(
                     bad[b] |= var_of == v
             pa, S = cert.proj(beam, M, Ut)
             pp = np.maximum(pa, 0.0)
+            # Estimated error of the explained parts: float32 rounding, float64 rounding, and the
+            # change of the old rows of U'. It is an estimate, not a proven bound.
             e = (
                 CERT_KAPPA * 2.0 ** (-24) * math.sqrt(n) * (pp + S)
                 + 1e-12 * hq
@@ -164,6 +238,8 @@ def _search(
             done = np.zeros(nb, dtype=bool)
             take = min(score.size, CANDIDATES_SCAN)
             ok = None
+            # Choose, then check that the choice holds for every score between lo and hi. If not,
+            # give the rules of the beam in doubt their exact products, and choose again.
             while True:
                 for arr in (score, lo, hi):
                     arr[bad] = -np.inf
@@ -249,6 +325,8 @@ def _search(
                     best, b_lo, b_hi = (lvl_best, l_lo, l_hi)
                     best_level = level
                 else:
+                    # Exact scores: compare them. Otherwise the margin must be passed, or missed,
+                    # for every score between the bounds.
                     if l_lo == l_hi and b_lo == b_hi:
                         bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * phi
                         up = lvl_best[0] > bar
@@ -328,6 +406,7 @@ def _search(
         score = num / np.maximum(hq + alpha - proj, alpha)
         score[bad] = -np.inf
         flat = score.ravel()
+        # No candidate passes the margin: the best rule stays as it is.
         if last and flat.max() <= bar:
             if levels is not None:
                 levels.append(best)
@@ -350,6 +429,7 @@ def _search(
         beam = new_beam
         if levels is not None:
             levels.append(best)
+    # The callers stop when the score is not above 1e-12, so this must be certain too.
     if cert is not None and best is not None and (b_lo != b_hi):
         if not (b_lo > 1e-12 * (1.0 + 1e-09) or b_hi < 1e-12 * (1.0 - 1e-09)):
             raise _CertFail()
@@ -377,9 +457,15 @@ def _search_hb(
     levels=None,
     bar_skip=False,
 ):
-    """_search through a hat design (same choices): projections as quadratic forms of
-    per-variable Grams, squares and coverages through the basis. Past BIG_ROWS: Ut may
-    be (Lc, hQ), U' = Lc^-1 hQ'; float32, rows where the member is not zero."""
+    """_search with every product in the basis ``hb`` of the labels.
+
+    The explained parts come from small matrices, one per column of the data (_hat_proj), and the
+    squares and the sums of memberships from the tables of _hat_aux. ``Phi2`` can be None.
+
+    From ``BIG_ROWS`` rows on, the products are in float32 and skip the rows where the rule of the
+    beam is 0. ``Ut`` can then be the pair (Lc, hQ) of _ut_tri. Since U' = Lc^-1 hQ', the products
+    are made with hQ', and Lc is solved at the end, on fewer columns.
+    """
     n, L = Phi.shape
     Hb, Hb32, Cs, aux = hb
     big = n >= BIG_ROWS
@@ -389,6 +475,7 @@ def _search_hb(
         else:
             Lc, hQ = (None, Ut.T)
         k1 = hQ.shape[1]
+        # The columns hQ, g, 1 and h side by side: one product per rule of the beam.
         Cb = np.empty((n, k1 + 3), dtype=np.float32)
         Cb[:, :k1] = hQ
         Cb[:, k1] = g
@@ -425,6 +512,7 @@ def _search_hb(
     if not big:
         Ut = np.ascontiguousarray(Ut)
         k1 = Ut.shape[0]
+    # Each level adds one condition to the rules of the beam.
     for level in range(2, depth + 1):
         if not beam:
             break
@@ -479,6 +567,7 @@ def _search_hb(
         near = (cov > min_cov - lo) & (cov < min_cov + lo) | (cov > max_cov - hi) & (
             cov < max_cov + hi
         )
+        # Too close to a limit for the products in the basis: sum the memberships themselves.
         if near.any():
             nb_, nl_ = np.nonzero(near)
             Mc = M if big else np.ascontiguousarray(M)
@@ -492,6 +581,7 @@ def _search_hb(
         flat = score.ravel()
         if bar_skip and level == depth and (best is not None):
             bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * phi
+            # No candidate passes the margin: the best rule stays as it is.
             if flat.max() <= bar:
                 if levels is not None:
                     levels.append(best)
@@ -533,7 +623,11 @@ def _search_hinc(
     p1=None,
     novel=None,
 ):
-    """_search (h = 1), deeper levels through the hat basis (_HatInc)."""
+    """_search for a regression with many rows, in the basis of the labels.
+
+    ``hinc`` is a _HatInc: it holds the basis, and the explained parts from one search to the next.
+    ``p1`` is the explained part of every single label, computed here if None.
+    """
     n, L = Phi.shape
     Hb, _, Cs, aux = hinc.hb
     if p1 is None:
@@ -560,6 +654,7 @@ def _search_hinc(
         blk = min(4 * blk, 256)
     beam = _beam1(order, nf, var_of, Phi)
     labs = aux["labs"]
+    # Each level adds one condition to the rules of the beam.
     for level in range(2, depth + 1):
         if not beam:
             break
@@ -576,6 +671,7 @@ def _search_hinc(
         near = (cov > min_cov - lo) & (cov < min_cov + lo) | (cov > max_cov - hi) & (
             cov < max_cov + hi
         )
+        # Too close to a limit for the products in the basis: sum the memberships themselves.
         if near.any():
             nb_, nl_ = np.nonzero(near)
             cov[nb_, nl_] = np.einsum("ij,ij->j", M[:, nb_], Phi[:, nl_])
