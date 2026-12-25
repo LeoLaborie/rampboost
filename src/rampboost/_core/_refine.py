@@ -38,8 +38,8 @@ import numpy as np
 from scipy.optimize import minimize
 
 from ._config import MISSING, NUMERICAL_ERRORS, REFINE_FUN_FACTOR, REFINE_WMAX, REFINE_WMIN
-from ._labels import _cond_data, _cond_design, _cond_mu
-from ._loss import _bias0, _logloss_sum, _loss, _refit, _sigmoid
+from ._labels import _cond_data, _cond_design, _cond_mu, _moved_designs
+from ._loss import _bias0, _logloss_sum, _loss, _refit, _refitted_scores, _sigmoid
 
 
 def _refine_path(cfg, Xtr, y, lay, pen, checks, upto=None):
@@ -174,15 +174,7 @@ def _products_of_others(M):
 
 
 def _refined_loss(cfg, X, lay, a, b, tr, va, y, pen):
-    """Loss on the validation rows ``va`` of a model whose conditions have the ends a and b. Its
+    """Loss on the held-out rows ``va`` of a model whose conditions have the ends a and b. Its
     weights, and the memberships of missing values, come from the training rows ``tr``."""
-    Xc, obs = _cond_data(X[tr], lay["var"])
-    mu, fill = _cond_mu(Xc, obs, lay["kind"], a, b)
-    Qtr, _ = _cond_design(mu, lay["slot"])
-    theta0 = np.zeros(Qtr.shape[1])
-    theta0[0] = _bias0(cfg, y[tr])
-    theta = _refit(cfg, Qtr, y[tr], pen, theta0)
-    Xc, obs = _cond_data(X[va], lay["var"])
-    mu, _ = _cond_mu(Xc, obs, lay["kind"], a, b, fill=fill)
-    Qva, _ = _cond_design(mu, lay["slot"])
-    return _loss(cfg, y[va], Qva @ theta)
+    Qtr, Qva = _moved_designs(X, lay, a, b, tr, va)
+    return _loss(cfg, y[va], _refitted_scores(cfg, Qtr, y[tr], Qva, pen))

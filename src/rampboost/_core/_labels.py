@@ -314,3 +314,16 @@ def _cond_design(mu, slot):
     n = mu.shape[0]
     M = np.column_stack([mu, np.ones(n)])[:, slot]
     return (np.column_stack([np.ones(n), M.prod(axis=2)]), M)
+
+
+def _moved_designs(X, lay, a, b, tr, va):
+    """The design matrices of the training rows ``tr`` and of the held-out rows ``va``, for the
+    conditions ``lay`` with the ends a and b. In both, a missing value gets its membership from the
+    training rows."""
+    Xc, obs = _cond_data(X[tr], lay["var"])
+    mu, fill = _cond_mu(Xc, obs, lay["kind"], a, b)
+    Qtr, _ = _cond_design(mu, lay["slot"])
+    Xc, obs = _cond_data(X[va], lay["var"])
+    mu, _ = _cond_mu(Xc, obs, lay["kind"], a, b, fill=fill)
+    Qva, _ = _cond_design(mu, lay["slot"])
+    return (Qtr, Qva)

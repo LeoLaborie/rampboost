@@ -183,8 +183,15 @@ def _take_step(Q, y, pen, theta, step, objective):
     return None
 
 
+def _refitted_scores(cfg, Qtr, ytr, Qva, pen):
+    """Scores of the held-out rows (design ``Qva``), with weights fitted on the training rows."""
+    theta0 = np.zeros(Qtr.shape[1])
+    theta0[0] = _bias0(cfg, ytr)
+    return Qva @ _refit(cfg, Qtr, ytr, pen, theta0)
+
+
 def _refit_lag(cfg, Q, y, pen, theta, Lc, hQ):
-    """``_refit`` for a classifier that has just received a rule, with fewer factorisations.
+    """``_refit`` for a classifier that receives one more rule, with fewer factorisations.
 
     Newton's method factors a new matrix Q'HQ + D at each round. The search that found the rule has
     already factored this matrix for the model without the rule. Here, this factor receives one
