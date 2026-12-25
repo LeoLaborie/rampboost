@@ -26,6 +26,7 @@ from models import MODELS
 HERE = Path(__file__).resolve().parent
 N_FOLDS = 4
 CPU_LIMIT = 3600  # seconds of CPU time per fit, tuning and predictions included
+STUCK = 4 * CPU_LIMIT  # seconds since the start: a process that waits forever uses no CPU time
 RESERVE = 3  # GB of memory that the benchmark leaves free for the rest of the machine
 GB = 1024**3
 COLUMNS = "dataset fold model version r2 rmse f1_macro auc cpu_seconds peak_gb reason".split()
@@ -79,6 +80,7 @@ class Fit:
                 start_new_session=True,  # Ctrl-C reaches run.py only
                 preexec_fn=protect_machine,
             )
+        self.started = time.monotonic()
         self.cpu_seconds = self.peak_gb = self.current_gb = 0
 
     def has_ended(self):
@@ -107,6 +109,8 @@ class Fit:
             return f"more than {CPU_LIMIT} s of CPU time"
         if self.peak_gb > self.limit_gb:
             return f"more than {self.limit_gb} GB of memory"
+        if time.monotonic() - self.started > STUCK:
+            return f"not finished after {STUCK} s"
         return ""
 
     def row(self):
@@ -195,7 +199,7 @@ def run(fits, scores, jobs, logs):
                 fit = running.pop()  # the last one started has the least to lose
                 fit.stop()
                 set_aside(fit)
-            while len(running) < jobs:
+            while len(running) < jobs and free_gb() > RESERVE:
                 fit = choose(waiting, running)
                 if not fit and not running:  # nothing seems to fit: try one with nothing else
                     fit = (waiting + stopped + [None])[0]
@@ -288,7 +292,7 @@ def parse_arguments():
         "--pilot", action="store_true", help="fold 0 of ten datasets, written to runs/pilot/"
     )
     parser.add_argument(
-        "--python-kumo", help="Python with requirements-kumo.txt; without it, kumo is skipped"
+        "--python-kumo", help="Python with requirements-kumo.txt; without it, kumo is not run"
     )
     return parser.parse_args()
 
@@ -338,9 +342,9 @@ def main():
     ready = [fit for fit in fits if fit.python]
     for fit in skipped:
         if fit.key not in scores.rows:
-            scores.add(fit.key, {"reason": "skipped"})
-    for fit in ready:  # skipped by an earlier run
-        if scores.rows.get(fit.key, {}).get("reason") == "skipped":
+            scores.add(fit.key, {"reason": "not run"})
+    for fit in ready:  # left out by an earlier run, without --python-kumo
+        if scores.rows.get(fit.key, {}).get("reason") == "not run":
             del scores.rows[fit.key]
     check_setup(ready, scores)
     (folder / "environment.json").write_text(json.dumps(environment(), indent=1) + "\n")

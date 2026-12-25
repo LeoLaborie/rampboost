@@ -54,7 +54,7 @@ The protocol below was written on 2026-12-25, before any score of this version w
 
 - One fit is one process with one thread. It may use one hour of CPU time and 8 GB of memory, tuning and predictions included.
 - Kumo Tabular may use 16 GB. With 8 GB it would fail on the largest datasets, and those datasets would leave the comparison.
-- A fit over a limit is stopped and counts as a failure. It is not tried again.
+- A fit over a limit is stopped and counts as a failure. It is not tried again. The same goes for a fit that has not finished 4 hours after its start: a process that is stuck uses no CPU time.
 - When the machine itself runs short of memory, the latest fit is stopped and run again later, alone. That is not a failure of the model.
 
 ### Scores
