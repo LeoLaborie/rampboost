@@ -1,10 +1,8 @@
 import math
 
 import numpy as np
-from scipy.linalg import solve_triangular
 from scipy.optimize import nnls
 
-from ._candidates import _CertFail, _CertProj, _IncProj
 from ._conclusions import (
     _centres,
     _curve_opt,
@@ -53,14 +51,11 @@ from ._config import (
     GP_WMAX,
     HATS_MAX,
     HIGH,
-    LEV_MAX,
-    LEV_POWER,
     LOG_CLIP,
     LOG_TOL,
     LOG_WIN,
     MAX_COND,
     MISSING,
-    NOVELTY_MIN,
     NUMERICAL_ERRORS,
     PEN0,
     PRESS_STEP,
@@ -73,6 +68,7 @@ from ._config import (
     VOCABS,
     _counted,
 )
+from ._greedy import _depths, _grow, _new_rules
 from ._grow import (
     _DepthFamily,
     _family_steps,
@@ -83,7 +79,7 @@ from ._grow import (
     _replay_steps,
     _swap,
 )
-from ._hat import _big_hb, _hat_design, _HatInc, _lean_context
+from ._hat import _big_hb, _hat_design, _lean_context
 from ._kernel import _gp_fit, _gp_stats, _gp_values
 from ._labels import (
     _build_labels,
@@ -97,11 +93,10 @@ from ._labels import (
     _rule_matrix,
     _rule_rows,
 )
-from ._linalg import _gemm_tile, _gs_add, _ridge_solve, _ut
-from ._loss import _bias0, _dispersion, _f1, _f1_threshold, _gh, _refit
+from ._linalg import _gemm_tile, _ridge_solve
+from ._loss import _bias0, _f1, _f1_threshold, _refit
 from ._refine import _refine_path, _refined_loss
 from ._rulebase import _compact, _compact_values
-from ._search import _search, _search_hinc
 from ._slopes import _SlopeSelector
 from ._trackers import (
     _copy_fold,
@@ -145,360 +140,6 @@ class _RuleBooster:
         self.s1_run_ = None
         self.big_reg_ = False
 
-    def _grow(
-        self,
-        ctx,
-        y,
-        depth,
-        kmax,
-        alpha,
-        start=None,
-        depth2=None,
-        switch=None,
-        loo_from=None,
-        fold=False,
-    ):
-        """Greedy path of kmax rules; from rule index `switch` on, the search depth is
-        depth2. `start` continues an existing path (warm start). From rule index
-        `loo_from` on (regression), the search uses leave-one-out residuals."""
-        if self.task == "regression" and self.big_reg_:
-            return self._grow_big(ctx, y, depth, kmax, alpha, start, depth2, switch, loo_from, fold)
-        Phi, Phi2, Phi32, var_of, cov1, min_cov, max_cov = ctx
-        n = len(y)
-        rules, chosen = ([], set())
-        Q = np.ones((n, 1))
-        theta = np.array([_bias0(self.cfg, y)])
-        E = np.empty((2 + max(kmax, len(start) if start else 0), n))
-        E[0] = 1.0 / math.sqrt(n)
-        r = 1
-        if start:
-            rules = list(start)
-            chosen = set(rules)
-            Q = np.column_stack([Q, _rule_matrix(Phi, rules)])
-            for j in range(1, Q.shape[1]):
-                r = _gs_add(E, r, Q[:, j])
-            pen = np.full(Q.shape[1], alpha)
-            pen[0] = PEN0
-            theta = _refit(self.cfg, Q, y, pen, np.append(theta, np.zeros(len(rules))))
-        cert = _CertProj(Phi32, Phi2) if self.task == "regression" else None
-        if fold:
-            sq = Phi2.sum(axis=0)
-            ssc = sq - cov1 * cov1 / n
-            nov_ok = ssc > 1e-12 * np.maximum(sq, 1e-300)
-            for rule in rules:
-                if len(rule) == 1:
-                    nov_ok[rule[0]] = False
-            nov_bar = sq - NOVELTY_MIN * ssc
-            Pz = E[:r] @ Phi
-            nov = np.einsum("kl,kl->l", Pz, Pz)
-        for _ in range(kmax - len(rules)):
-            g, h = _gh(self.cfg, y, Q @ theta)
-            pen = np.full(Q.shape[1], alpha)
-            pen[0] = PEN0
-            Ut = _ut(Q, h, pen)
-            Z = E[:r]
-            dpt = depth
-            if switch is not None and depth2 is not None and (len(rules) >= switch):
-                dpt = depth2
-            if loo_from is not None and len(rules) >= loo_from and (self.task == "regression"):
-                lev = np.einsum("ki,ki->i", Ut, Ut)
-                r0 = g
-                g = g * (1.0 - np.minimum(lev, LEV_MAX)) ** LEV_POWER
-                g = g - Ut.T @ (Ut @ (g - r0))
-            novel = nov_ok & (nov < nov_bar) if fold else None
-            best = None
-            if cert is not None:
-                try:
-                    best = _search(
-                        Phi,
-                        Phi2,
-                        Phi32,
-                        cov1,
-                        var_of,
-                        g,
-                        h,
-                        Ut,
-                        Z,
-                        _dispersion(self.cfg, g),
-                        alpha,
-                        dpt,
-                        min_cov,
-                        max_cov,
-                        chosen,
-                        novel=novel,
-                        cert=cert,
-                    )
-                except _CertFail:
-                    best = _search(
-                        Phi,
-                        Phi2,
-                        Phi32,
-                        cov1,
-                        var_of,
-                        g,
-                        h,
-                        Ut,
-                        Z,
-                        _dispersion(self.cfg, g),
-                        alpha,
-                        dpt,
-                        min_cov,
-                        max_cov,
-                        chosen,
-                        novel=novel,
-                    )
-            else:
-                best = _search(
-                    Phi,
-                    Phi2,
-                    Phi32,
-                    cov1,
-                    var_of,
-                    g,
-                    h,
-                    Ut,
-                    Z,
-                    _dispersion(self.cfg, g),
-                    alpha,
-                    dpt,
-                    min_cov,
-                    max_cov,
-                    chosen,
-                    novel=novel,
-                    bar_skip=self.task == "binary",
-                )
-            if best is None or not best[0] > 1e-12:
-                break
-            _, rule, m = best
-            rules.append(rule)
-            chosen.add(rule)
-            Q = np.column_stack([Q, m])
-            r_old, r = (r, _gs_add(E, r, m))
-            if fold:
-                if len(rule) == 1:
-                    nov_ok[rule[0]] = False
-                if r > r_old:
-                    nov = nov + (E[r_old] @ Phi) ** 2
-            pen = np.full(Q.shape[1], alpha)
-            pen[0] = PEN0
-            theta = _refit(self.cfg, Q, y, pen, np.append(theta, 0.0))
-        return rules
-
-    def _grow_big(self, ctx, y, depth, kmax, alpha, start, depth2, switch, loo_from, fold):
-        """_grow past BIG_REG_ROWS: U' bordered, projections by _IncProj."""
-        Phi, Phi2, Phi32, var_of, cov1, min_cov, max_cov = ctx
-        n = len(y)
-        rules = list(start) if start else []
-        chosen = set(rules)
-        Q = np.ones((n, 1))
-        if rules:
-            Q = np.column_stack([Q, _rule_matrix(Phi, rules)])
-        kq = Q.shape[1]
-        pen = np.full(kq, alpha)
-        pen[0] = PEN0
-        try:
-            Lc = np.linalg.cholesky(Q.T @ Q + np.diag(pen))
-        except np.linalg.LinAlgError:
-            self.big_reg_ = False
-            try:
-                return self._grow(
-                    ctx,
-                    y,
-                    depth,
-                    kmax,
-                    alpha,
-                    start=start,
-                    depth2=depth2,
-                    switch=switch,
-                    loo_from=loo_from,
-                    fold=fold,
-                )
-            finally:
-                self.big_reg_ = True
-        cap = kq + max(kmax - len(rules), 0)
-        U = np.empty((cap, n))
-        U[:kq] = solve_triangular(Lc, Q.T, lower=True, check_finite=False)
-        z = np.empty(cap)
-        z[:kq] = U[:kq] @ y
-        del Q, Lc
-        E = np.empty((cap + 1, n))
-        E[0] = 1.0 / math.sqrt(n)
-        r = 1
-        for rule in rules:
-            r = _gs_add(E, r, _rule_matrix(Phi, [rule])[:, 0])
-        P = U[:kq] @ Phi
-        inc = _IncProj(Phi32, np.einsum("kl,kl->l", P, P))
-        del P
-        if fold:
-            sq = Phi2.sum(axis=0)
-            ssc = sq - cov1 * cov1 / n
-            nov_ok = ssc > 1e-12 * np.maximum(sq, 1e-300)
-            for rule in rules:
-                if len(rule) == 1:
-                    nov_ok[rule[0]] = False
-            nov_bar = sq - NOVELTY_MIN * ssc
-            Pz = E[:r] @ Phi
-            nov = np.einsum("kl,kl->l", Pz, Pz)
-            del Pz
-        ones = np.ones(n)
-        hb = ctx.hb if isinstance(ctx, _Ctx) else None
-        hinc = _HatInc(hb, Phi2) if hb is not None else None
-        for _ in range(kmax - len(rules)):
-            Ut = U[:kq]
-            if kq == 1:
-                g = _gh(self.cfg, y, np.ones((n, 1)) @ np.array([_bias0(self.cfg, y)]))[0]
-            else:
-                g = y - Ut.T @ z[:kq]
-            dpt = depth
-            if switch is not None and depth2 is not None and (len(rules) >= switch):
-                dpt = depth2
-            if loo_from is not None and len(rules) >= loo_from:
-                lev = np.einsum("ki,ki->i", Ut, Ut)
-                r0 = g
-                g = g * (1.0 - np.minimum(lev, LEV_MAX)) ** LEV_POWER
-                g = g - Ut.T @ (Ut @ (g - r0))
-            inc.Ut = Ut
-            if hinc is not None:
-                best = _search_hinc(
-                    Phi,
-                    Phi2,
-                    cov1,
-                    var_of,
-                    g,
-                    Ut,
-                    E[:r],
-                    _dispersion(self.cfg, g),
-                    alpha,
-                    dpt,
-                    min_cov,
-                    max_cov,
-                    chosen,
-                    hinc,
-                    p1=inc.p1,
-                    novel=nov_ok & (nov < nov_bar) if fold else None,
-                )
-            else:
-                best = _search(
-                    Phi,
-                    Phi2,
-                    Phi32,
-                    cov1,
-                    var_of,
-                    g,
-                    ones,
-                    Ut,
-                    E[:r],
-                    _dispersion(self.cfg, g),
-                    alpha,
-                    dpt,
-                    min_cov,
-                    max_cov,
-                    chosen,
-                    inc=inc,
-                    novel=nov_ok & (nov < nov_bar) if fold else None,
-                )
-            if best is None or not best[0] > 1e-12:
-                break
-            _, rule, m = best
-            lv = Ut @ m
-            d2 = float(m @ m) + alpha - float(lv @ lv)
-            if not d2 > 1e-10 * (float(m @ m) + alpha):
-                self.big_reg_ = False
-                try:
-                    return self._grow(
-                        ctx,
-                        y,
-                        depth,
-                        kmax,
-                        alpha,
-                        start=rules,
-                        depth2=depth2,
-                        switch=switch,
-                        loo_from=loo_from,
-                        fold=fold,
-                    )
-                finally:
-                    self.big_reg_ = True
-            rules.append(rule)
-            chosen.add(rule)
-            u = (m - Ut.T @ lv) / math.sqrt(d2)
-            U[kq] = u
-            z[kq] = float(u @ y)
-            kq += 1
-            inc.p1 = inc.p1 + (u @ Phi) ** 2
-            r_old, r = (r, _gs_add(E, r, m))
-            if fold:
-                if len(rule) == 1:
-                    nov_ok[rule[0]] = False
-                if r > r_old:
-                    nov = nov + (E[r_old] @ Phi) ** 2
-        return rules
-
-    def _grow_gen(self, ctx, y, depth, kmax, alpha):
-        """_grow(ctx, y, depth, kmax, alpha, fold=True) below BIG_REG_ROWS, one rule at a
-        time: the same computations in the same order, so the same path."""
-        Phi, Phi2, Phi32, var_of, cov1, min_cov, max_cov = ctx
-        n = len(y)
-        rules, chosen = ([], set())
-        Q = np.ones((n, 1))
-        theta = np.array([_bias0(self.cfg, y)])
-        E = np.empty((2 + kmax, n))
-        E[0] = 1.0 / math.sqrt(n)
-        r = 1
-        cert = _CertProj(Phi32, Phi2) if self.task == "regression" else None
-        sq = Phi2.sum(axis=0)
-        ssc = sq - cov1 * cov1 / n
-        nov_ok = ssc > 1e-12 * np.maximum(sq, 1e-300)
-        nov_bar = sq - NOVELTY_MIN * ssc
-        Pz = E[:r] @ Phi
-        nov = np.einsum("kl,kl->l", Pz, Pz)
-        for _ in range(kmax):
-            g, h = _gh(self.cfg, y, Q @ theta)
-            pen = np.full(Q.shape[1], alpha)
-            pen[0] = PEN0
-            Ut = _ut(Q, h, pen)
-            Z = E[:r]
-            novel = nov_ok & (nov < nov_bar)
-            args = (
-                Phi,
-                Phi2,
-                Phi32,
-                cov1,
-                var_of,
-                g,
-                h,
-                Ut,
-                Z,
-                _dispersion(self.cfg, g),
-                alpha,
-                depth,
-                min_cov,
-                max_cov,
-                chosen,
-            )
-            if cert is not None:
-                try:
-                    best = _search(*args, novel=novel, cert=cert)
-                except _CertFail:
-                    best = _search(*args, novel=novel)
-            else:
-                best = _search(*args, novel=novel)
-            if best is None or not best[0] > 1e-12:
-                break
-            _, rule, m = best
-            rules.append(rule)
-            chosen.add(rule)
-            Q = np.column_stack([Q, m])
-            r_old, r = (r, _gs_add(E, r, m))
-            if len(rule) == 1:
-                nov_ok[rule[0]] = False
-            if r > r_old:
-                nov = nov + (E[r_old] @ Phi) ** 2
-            pen = np.full(Q.shape[1], alpha)
-            pen[0] = PEN0
-            theta = _refit(self.cfg, Q, y, pen, np.append(theta, 0.0))
-            yield rule
-
     def _stage1_reg(self, X, Pv, var_v, members, specs, configs, folds, y, h0):
         """Regression stage 1 with an early stop (module docstring): the fold paths of all
         configurations grow in step, their held-out losses tracked by _RegPath. Returns the
@@ -514,8 +155,13 @@ class _RuleBooster:
             for ci, (v, dpt) in enumerate(configs):
                 if v not in ctxs:
                     ctxs[v] = self._rctx(X[tr], Pv[v][tr], var_v[v], members[v], specs)
-                gens[fi, ci] = self._grow_gen(
-                    ctxs[v], y[tr], dpt, self.cfg.max_rules, ALPHA_GEN * scale
+                gens[fi, ci] = _new_rules(
+                    self.cfg,
+                    ctxs[v],
+                    y[tr],
+                    [dpt] * self.cfg.max_rules,
+                    ALPHA_GEN * scale,
+                    track_novelty=True,
                 )
                 rps[fi, ci] = _RegPath(self.cfg, y[tr], y[va], [ar * scale for ar in ALPHA_GRID])
         alive = np.ones((nc, nf), dtype=bool)
@@ -1436,8 +1082,14 @@ class _RuleBooster:
                 for ci, (cfg_v, dpt) in enumerate(configs):
                     if cfg_v != v:
                         continue
-                    rules = self._grow(
-                        ctx, ytr, dpt, self.cfg.max_rules, ALPHA_GEN * scale, fold=True
+                    rules = _grow(
+                        self.cfg,
+                        ctx,
+                        ytr,
+                        [dpt] * self.cfg.max_rules,
+                        ALPHA_GEN * scale,
+                        track_novelty=True,
+                        many_rows=self.big_reg_,
                     )
                     paths[fi][ci] = rules
                     R = _rule_matrix(Pv[v], rules)
@@ -1534,6 +1186,7 @@ class _RuleBooster:
         ):
             self.cfg.monitor.step(f"trying up to {self.cfg.ext_rules} rules")
             depth_e = int(min(depth + EXT_DEPTH_ADD, max(self.cfg.ext_depth_max, depth)))
+            depths = _depths(depth, self.cfg.max_rules, depth_e, self.cfg.ext_rules)
             loss_e = np.zeros((self.cfg.ext_rules, len(ALPHA_GRID)))
             loss_fe = np.zeros((len(folds), self.cfg.ext_rules, len(ALPHA_GRID)))
             for exact in (False, True) if self.loo_allowed and (not self.big_reg_) else (True,):
@@ -1560,16 +1213,15 @@ class _RuleBooster:
                         )
                     )
                     if rules is None:
-                        rules = self._grow(
+                        rules = _grow(
+                            self.cfg,
                             ctx,
                             ytr,
-                            depth,
-                            self.cfg.ext_rules,
+                            depths,
                             ALPHA_GEN * scale,
                             start=paths[fi][ci],
-                            depth2=depth_e,
-                            switch=self.cfg.max_rules,
-                            fold=True,
+                            track_novelty=True,
+                            many_rows=self.big_reg_,
                         )
                     ext_paths.append(rules)
                     R = _rule_matrix(P, rules)
@@ -1616,16 +1268,15 @@ class _RuleBooster:
                         ytr = y[tr]
                         scale = len(tr) * h0
                         ctx = self._rctx(X[tr], P[tr], var_of, cols, specs)
-                        rules = self._grow(
+                        rules = _grow(
+                            self.cfg,
                             ctx,
                             ytr,
-                            depth,
-                            self.cfg.ext_rules,
+                            depths,
                             ALPHA_GEN * scale,
-                            depth2=depth_e,
-                            switch=self.cfg.max_rules,
-                            loo_from=0,
-                            fold=True,
+                            leave_one_out=True,
+                            track_novelty=True,
+                            many_rows=self.big_reg_,
                         )
                         loo_paths.append(rules)
                         R = _rule_matrix(P, rules)
@@ -1860,20 +1511,21 @@ class _RuleBooster:
         ctx = self._rctx(X, P, var_of, cols, specs)
         hb_f = _big_hb(self.cfg, X, P, cols, specs)
         if extended:
-            rules = self._grow(
+            rules = _grow(
+                self.cfg,
                 ctx,
                 y,
-                depth,
-                k_final,
+                _depths(depth, self.cfg.max_rules, depth_s, k_final),
                 ALPHA_GEN * scale,
-                depth2=depth_s,
-                switch=self.cfg.max_rules,
-                loo_from=0 if self.loo_allowed else None,
+                leave_one_out=self.loo_allowed,
+                many_rows=self.big_reg_,
             )
         elif hb_f is not None:
             rules = list(_grow_steps(self.cfg, ctx, y, depth, k_star, ALPHA_GEN * scale, hb_f))
         else:
-            rules = self._grow(ctx, y, depth, k_star, ALPHA_GEN * scale)
+            rules = _grow(
+                self.cfg, ctx, y, [depth] * k_star, ALPHA_GEN * scale, many_rows=self.big_reg_
+            )
         if rules and use_swaps:
             rules = _swap(self.cfg, ctx, y, rules, depth_s, alpha_ratio * scale, hb=hb_f)
         if not rules:
