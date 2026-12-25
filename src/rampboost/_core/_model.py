@@ -121,7 +121,7 @@ class _RuleBooster:
         self.loo_allowed = True  # leave-one-out errors in longer paths
         self.setting_ = None  # the chosen (vocabulary, depth)
         self.extended_ = False
-        self.weak_ = False
+        self.weak_ = False  # whether one of the two classes has a low F1 score
         self.threshold_ = 0.0
         self.c_labels_ = None
         # Linear formulas
@@ -308,7 +308,7 @@ class _RuleBooster:
         choices.refine_steps = checks[best]
 
     def _choose_threshold(self, training, choices):
-        """Weak classifier: choose the threshold on F for the F1 score averaged over both classes,
+        """If a class is weak: choose the threshold on F for the F1 score averaged over both classes,
         from the held-out outputs. Else it stays at 0, which is a probability of one half."""
         if self.task == "binary" and self.weak_:
             self.threshold_ = _f1_threshold(*self._held_out(training, choices))
@@ -330,8 +330,8 @@ class _RuleBooster:
         )
 
     def _choose_formulas(self, training, choices):
-        """Choose whether the rules get slopes, on which inputs, and their penalty. For a weak
-        classifier that gets slopes, choose the threshold again."""
+        """Choose whether the rules get slopes, on which inputs, and their penalty. If they do, and a
+        class is weak, choose the threshold again."""
         formulas = _SlopeSelector(training, choices, self.loo_allowed).run(choices)
         if self.task == "binary" and self.weak_ and formulas.ratio is not None:
             targets = [training.y[training.folds[fold][1]] for fold in formulas.outputs]

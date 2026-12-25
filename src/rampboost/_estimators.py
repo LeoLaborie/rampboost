@@ -412,8 +412,8 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
     threshold : float or "f1_macro", default=0.5
         Probability of the second class above which ``predict`` returns it. With
         "f1_macro", ``fit`` may choose another threshold that aims at a better macro F1
-        score. It does so only when the cross-validated F1 score of the second class is
-        below 0.8, and uses 0.5 otherwise.
+        score. It does so only when the cross-validated F1 score of one of the two classes
+        is below 0.8, and uses 0.5 otherwise.
     random_state : int, RandomState instance or None, default=0
         Seed of the cross-validation splits. The same data in the same row order, with the
         same settings, seed, library versions and machine, give the same model. None gives

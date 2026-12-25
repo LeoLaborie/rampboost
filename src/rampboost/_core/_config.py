@@ -98,9 +98,10 @@ HOLD_ROWS = 8000
 FOLD_MIN = 3
 # The chosen size is the smallest one whose held-out loss is at most this share above the best.
 SELECT_TOL = 0.01
-# A classifier is weak if the F1 score of class 1, on held-out rows, is below this value.
+# A class is weak if its F1 score, on held-out rows, is below this value. If one of the two classes
+# is weak, the threshold is chosen for the macro F1.
 WEAK_F1 = 0.8
-# The loss of a weak classifier can be this many standard errors above the best, if that is more.
+# If class 1 is weak, the loss can be this many standard errors above the best, if that is more.
 SE_MULT = 1.0
 
 # ---- Longer paths (regression)
@@ -367,7 +368,7 @@ class _Settings:
     cv_repeats: int = CV_REPEATS
     cv_folds: int = CV_FOLDS
     min_cov_frac: float = MIN_COV_FRAC
-    weak_f1: float = WEAK_F1  # 0: no classifier is weak
+    weak_f1: float = WEAK_F1  # 0: no class is weak
     ext_depth_max: int = EXT_DEPTH_MAX
     merge_rules: bool = True  # see ``_rulebase.py``
     monitor: _Monitor = field(default_factory=_Monitor)

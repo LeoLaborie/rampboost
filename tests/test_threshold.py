@@ -40,6 +40,16 @@ def test_f1_macro_moves_the_threshold_of_a_weak_model(tuned):
     assert 0 < tuned.threshold_ < 0.5
 
 
+def test_f1_macro_does_not_depend_on_which_class_comes_first():
+    """The rare class is now ``classes_[0]``, and the F1 score of the other one is above 0.8."""
+    renamed = np.where(WEAK == "yes", "a rare class", "common")
+    default, tuned = (fit(renamed, threshold=threshold) for threshold in (0.5, "f1_macro"))
+    assert f1_score(renamed, default.predict(X), pos_label="common") > 0.8
+    assert 0.5 < tuned.threshold_ < 1
+    scores = [f1_score(renamed, model.predict(X), average="macro") for model in (default, tuned)]
+    assert scores[1] > scores[0]
+
+
 def test_f1_macro_keeps_one_half_for_a_good_model():
     assert fit(CLEAR, threshold="f1_macro").threshold_ == 0.5
 

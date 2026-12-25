@@ -106,15 +106,16 @@ class _Paths:
         return False
 
     def choose(self):
-        """The chosen model: its setting, its size - 1, its ratio, and whether it is weak."""
+        """The chosen model: its setting, its size - 1, its ratio, and whether a class has a low F1
+        score. If it is class 1, the model can be smaller."""
         choice = self._choose_close()
-        weak = self.is_weak(*choice)
-        if weak:
+        class_1_is_weak, a_class_is_weak = self.low_f1(*choice)
+        if class_1_is_weak:
             # The bar is higher: one standard error above the lowest loss.
             _, best, error = _lowest(self.losses)
             bar = best + max(SE_MULT * error, best * SELECT_TOL) + 1e-12
             choice = _smallest(self.losses.sum(axis=0), bar, self.coarse)
-        return (*choice, weak)
+        return (*choice, a_class_is_weak)
 
     def _choose_close(self):
         cfg = self.training.cfg
@@ -129,11 +130,12 @@ class _Paths:
             if not any(changed):
                 return choice
 
-    def is_weak(self, setting, last, ratio):
-        """Whether a classifier has a low F1 score on the held-out rows."""
+    def low_f1(self, setting, last, ratio):
+        """Whether a classifier has a low F1 score on the held-out rows: for class 1, then for at
+        least one of the two classes."""
         training, cfg = self.training, self.training.cfg
         if training.task != "binary" or not cfg.weak_f1 > 0.0:
-            return False
+            return False, False
         truth, output = _oof_paths(
             cfg,
             training.memberships[self.settings[setting][0]],
@@ -145,7 +147,9 @@ class _Paths:
             training.y,
             training.row_curvature,
         )
-        return _f1(truth, output >= 0.0) < cfg.weak_f1
+        predicted = output >= 0.0
+        class_1_is_weak = _f1(truth, predicted) < cfg.weak_f1
+        return class_1_is_weak, class_1_is_weak or _f1(1.0 - truth, ~predicted) < cfg.weak_f1
 
 
 def _is_long(cfg, size):

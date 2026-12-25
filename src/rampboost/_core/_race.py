@@ -567,14 +567,14 @@ class _FastRace(_ClassificationRace):
 
     def choose(self):
         choice, place = self.decide(self.choose_surely)
-        weak = self.is_weak(*choice)
-        if weak:
+        class_1_is_weak, a_class_is_weak = self.low_f1(*choice)
+        if class_1_is_weak:
             choice, _ = self.decide(lambda: self.choose_surely(place))
-        return (*choice, weak)
+        return (*choice, a_class_is_weak)
 
     def choose_surely(self, weak_place=None):
         """The choice of ``_Paths.choose``, and the place of the lowest loss. For the second choice
-        of a weak classifier, ``weak_place`` is the place found by the first one."""
+        when class 1 is weak, ``weak_place`` is the place found by the first one."""
         place, best, spread, error, spread_error = self.lowest_surely()
         if weak_place is None:
             bar = best * (1.0 + SELECT_TOL) + 1e-12

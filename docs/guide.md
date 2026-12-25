@@ -351,7 +351,7 @@ print(confusion_matrix(y_test, careful.predict(X_test))[1, 0], "malignant missed
 0 malignant missed
 ```
 
-`threshold="f1_macro"` lets `fit` pick the threshold on held-out scores, to raise the F1 score averaged over the two classes. It only does so when the F1 score of the second class is below 0.8 in cross-validation, and keeps 0.5 otherwise. `threshold_` holds the result.
+`threshold="f1_macro"` lets `fit` pick the threshold on held-out scores, to raise the F1 score averaged over the two classes. It only does so when the F1 score of one of the two classes is below 0.8 in cross-validation, and keeps 0.5 otherwise. `threshold_` holds the result.
 
 ## Save a model
 
