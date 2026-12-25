@@ -133,7 +133,7 @@ XGBoost and EBM ran with default settings, without tuning. In full-mode regressi
 
 ## Status
 
-This is version 0.1.0, maintained by one person. Until 1.0, a new version can give different models. The [changelog](https://github.com/LeoLaborie/rampboost/blob/main/CHANGELOG.md) says when it does.
+This is version 0.1.0, a first release, maintained by one person. [Bug reports](https://github.com/LeoLaborie/rampboost/blob/main/CONTRIBUTING.md) are welcome. Until 1.0, a new version can give different models. The [changelog](https://github.com/LeoLaborie/rampboost/blob/main/CHANGELOG.md) says when it does.
 
 ## Learn more
 
