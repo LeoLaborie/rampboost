@@ -1,3 +1,48 @@
+"""Held-out losses along a path of rules, for every penalty.
+
+The problem. The number of rules and the ridge penalty are chosen by cross-validation. A path is a
+list of rules in the order in which they were found on the training rows of a fold. For each number
+of rules k and each penalty alpha, the weights must be fitted on these rows, and the loss measured
+on the rows held out. That is up to 100 x 8 fits per path. The simple version:
+
+    Q = [1, m_1, ..., m_k]                  memberships on the training rows, Q_va on the others
+    D = diag(PEN0, alpha, ..., alpha)       the constant is almost free
+    regression:      w = (Q'Q + D)^-1 Q'y
+                     loss = ||y_va - Q_va w||^2
+    classification:  repeat until g'A^-1 g is close to 0, with p = 1 / (1 + exp(-Q w)):
+                         g = Q'(p - y) + D w            gradient
+                         A = Q' diag(p (1 - p)) Q + D   second derivatives
+                         w = w - A^-1 g                 a Newton step
+                     loss = sum of log(1 + exp(F)) - y_va F,  F = Q_va w
+
+Why a fast version. The next k only adds a column m to Q, so a row b and a corner c to A:
+
+    b = Q' diag(p (1 - p)) m,    c = m' diag(p (1 - p)) m + alpha,    u = A^-1 b,    s = c - b'u
+
+    new A^-1 = [ A^-1 + u u'/s    -u/s ]
+               [    -u'/s          1/s ]
+
+In regression the weights p (1 - p) are 1, and this gives the exact solution. In classification p
+moves with w, but an old A^-1 still gives good steps: only the gradient has to be exact at the end.
+A is computed again when g'A^-1 g, the "decrement", does not fall fast enough. It is about twice
+what is left to gain on the training loss.
+
+The classes do the same work with different means:
+
+    _RegPath      regression, one fold, float32: only to stop a path early
+    _LogitPath    classification, one fold
+    _LogitPaths   classification, all folds and penalties at once
+    _FastPaths    the same with float32 products and fewer steps. Each loss has an error estimate
+    _LeanPaths    _FastPaths with less memory
+
+The functions _sure_... compare losses known within an error. They answer only if the answer is the
+same for every value within these errors, and raise _Unsure otherwise. The caller then computes the
+doubtful losses more precisely.
+
+``tests/test_core_ridge.py`` compares these losses with fits from scratch, and checks that the error
+estimates hold.
+"""
+
 import math
 
 import numpy as np
@@ -27,8 +72,11 @@ from ._loss import _logloss_sum, _sig
 
 
 class _LogitPath:
-    """Held-out logistic losses of the prefixes of a rule path, every ridge: chord steps,
-    Hessian bordered, refreshed when the decrement falls by < PATH_SLOW."""
+    """Held-out log losses of one path in one fold, for every penalty.
+
+    ``add`` appends a rule. ``base`` is the loss without any rule. For each penalty, ``st`` holds
+    [alpha, weights w, Q w, Cholesky factor of A, the p (1 - p) used in A].
+    """
 
     def __init__(self, ytr, yva, alphas, kmax):
         n = ytr.size
@@ -43,6 +91,12 @@ class _LogitPath:
         self.st = [[float(al), np.array([b0]), np.full(n, b0), None, None] for al in alphas]
 
     def add(self, ctr, cva):
+        """Append a rule, given by its memberships on the training and held-out rows.
+
+        Returns the held-out loss for every penalty. A is computed again if the decrement did not
+        fall below ``PATH_SLOW`` times the one before. The step that follows is halved until the
+        training loss does not rise.
+        """
         k = self.k + 1
         self.k = k
         self.Q[:, k] = ctr
@@ -113,8 +167,19 @@ class _LogitPath:
 
 
 class _LogitPaths:
-    """_LogitPath for all folds and ridges of a configuration: chord steps on bordered
-    inverse Hessians, refreshed past PATHS_SLOW; a step raising the decrement halved."""
+    """Held-out log losses of one path per fold, for all folds and penalties at once.
+
+    ``folds`` holds pairs (training rows, held-out rows), ``alphas`` the penalties of each fold, and
+    ``kmax`` the largest number of rules. Arrays start with two axes: F folds and A penalties.
+    Shorter folds are padded with zeros: a row of zeros in Q changes neither g nor A, and ``Rv`` is
+    0 for the padded held-out rows.
+
+        Q, QT, Qv        design on the training rows, its transpose, design on the held-out rows
+        theta, Fx, P     weights w, Q w and p
+        Ex, nexp         exp(-Q w), and the number of times it was updated by _move without exp
+        Hi, ok, W        A^-1, whether it can be used, and the p (1 - p) it was computed with
+        tol              the steps stop when the decrement is below this
+    """
 
     def __init__(self, folds, y, alphas, kmax):
         F, A = (len(folds), len(alphas[0]))
@@ -155,8 +220,12 @@ class _LogitPaths:
         self.tol = PATH_TOL * (1.0 + ntr)
 
     def _move(self, fi, ai, Fn):
-        """New logits Fn of the problems (fi, ai); exp(-F) carried by a degree-5 Taylor
-        factor if no logit moved by more than EXP_STEP (EXP_RESET times in a row)."""
+        """Store Q w = ``Fn`` for the pairs (fold, penalty) in ``fi`` and ``ai``, and update p.
+
+        If no value moved by more than ``EXP_STEP``, exp(-Fn) is the old exponential times the Taylor
+        polynomial of degree 5 of exp, whose relative error is below 1e-15 here. After
+        ``EXP_RESET`` such updates in a row, exp is called again.
+        """
         D = self.Fx[fi, ai] - Fn
         small = (np.max(np.abs(D), axis=1) <= EXP_STEP) & (self.nexp[fi, ai] < EXP_RESET)
         E = np.empty_like(Fn)
@@ -175,7 +244,16 @@ class _LogitPaths:
         self.P[fi, ai] = 1.0 / (1.0 + E)
 
     def add(self, ctr, cva, alive):
-        """Losses (F x A) once the padded new rule columns join the folds in alive."""
+        """Append one rule per fold, and return the held-out losses (folds x penalties).
+
+        ``ctr`` and ``cva`` hold the memberships of the new rule of each fold on its training and
+        held-out rows, padded with zeros. ``alive`` marks the folds whose path goes on; the losses
+        of the others must be ignored.
+
+        A step that raises the decrement is halved. A is computed again if the decrement did not
+        fall below ``PATHS_SLOW`` times the one before. With more than ``WEAK_K`` rules, the
+        ``WEAK_N`` smallest penalties are no longer computed, and their loss is infinite.
+        """
         F, A = (self.F, self.A)
         k = self.k + 1
         self.k = k
@@ -261,9 +339,17 @@ class _LogitPaths:
 
 
 class _RegPath:
-    """Held-out squared error of every ridge value along a growing regression fold path
-    (inverse Cholesky factors grown by bordering, float32 products); it only decides
-    when a configuration stops, the losses that choose the model are exact."""
+    """Held-out squared errors of one path in one fold, for every penalty, in float32.
+
+    They only decide when a path stops growing. The losses that choose the model are computed again
+    in float64. For each penalty, with Q'Q + D = L L':
+
+        Li = L^-1        a new rule m adds the row [-l'L^-1 / d, 1 / d]
+                         with l = L^-1 Q'm and d^2 = m'm + alpha - l'l
+        z = L^-1 Q'y     the weights are w = Li'z
+
+    ``base`` is the loss without any rule.
+    """
 
     def __init__(self, cfg, ytr, yva, alphas):
         self.cfg = cfg
@@ -284,6 +370,10 @@ class _RegPath:
         self.base = float(np.sum((yva - self.z[0, 0] / d0) ** 2))
 
     def add(self, q, qv):
+        """Append a rule, given by its memberships on the training and held-out rows.
+
+        Returns the held-out squared error for every penalty.
+        """
         k = self.k
         a = self.Q[:k] @ q.astype(np.float32)
         qq = float(q @ q)
@@ -303,7 +393,10 @@ class _RegPath:
 
 
 class _Unsure(Exception):
-    """Bounds too wide (mask: open cells)."""
+    """A comparison cannot be settled within the errors.
+
+    ``mask`` marks the losses to compute more precisely. None if this is not known.
+    """
 
     def __init__(self, mask=None):
         super().__init__()
@@ -311,8 +404,21 @@ class _Unsure(Exception):
 
 
 class _FastPaths(_LogitPaths):
-    """_LogitPaths on active problems to FAST_TOL; loss error bound FAST_SAFE
-    sqrt(g'Hi g) (sqrt(dec) + sqrt(tol)), g its gradient."""
+    """_LogitPaths with float32 products and a looser stop. Each loss comes with an error estimate.
+
+    ``tol_l`` is the stop of the steps, ``tol_f`` the tighter one of ``refine``. ``hist`` holds the
+    weights after each rule. ``bad`` is set if some steps did not end or gave infinite numbers:
+    nothing can then be trusted. ``Q32``, ``QT32`` and ``Y32`` are float32 copies.
+
+    The error estimate. Let w* be the exact weights, g the training gradient at w and v the gradient
+    of the held-out loss at w. To first order, w - w* = A^-1 g, so by the Cauchy-Schwarz inequality
+
+        |loss(w) - loss(w*)| = |v'A^-1 g| <= sqrt(v'A^-1 v) sqrt(g'A^-1 g)
+
+    The estimate is ``FAST_SAFE`` times this, to cover the higher orders and an A^-1 that is a bit
+    old. sqrt(g'A^-1 g) is increased by the square root of the tolerance of _LogitPaths. The losses
+    are therefore comparable with those of _LogitPaths too.
+    """
 
     def __init__(self, folds, y, alphas, kmax):
         super().__init__(folds, y, alphas, kmax)
@@ -327,6 +433,10 @@ class _FastPaths(_LogitPaths):
         self.Y32 = self.Y.astype(np.float32)
 
     def _upd(self, mask, th, Qk, QkT, pen, G):
+        """Compute p and the gradient G again for the pairs (fold, penalty) in ``mask``.
+
+        Folds with the same penalties to update are multiplied together.
+        """
         k1 = th.shape[2]
         groups = {}
         for f, row in enumerate(mask.tolist()):
@@ -361,15 +471,21 @@ class _FastPaths(_LogitPaths):
                     G[f, r] = Pr @ self.Q32[f, :, :k1] + pen[f, r] * th[f, r]
 
     def _qt32(self, f, k1):
+        """Q' of fold f in float32, for its first ``k1`` columns."""
         return self.QT32[f, :k1]
 
     def _hess(self, Qk, ni, na, w, pen, Hik, d):
+        """Compute A^-1 for the pairs (fold, penalty) in ``ni`` and ``na``.
+
+        ``w`` holds p (1 - p), and ``d`` the places on a diagonal of A.
+        """
         Qw = Qk[ni] * np.sqrt(w)[:, :, None]
         H = np.matmul(Qw.transpose(0, 2, 1), Qw)
         H[:, d, d] += pen[ni, na]
         Hik[ni, na] = np.linalg.inv(H)
 
     def _put(self, k, ctr, cva):
+        """Store the memberships of rule k."""
         self.Q[:, :, k] = ctr
         self.QT[:, k, :] = ctr
         self.Qv[:, :, k] = cva
@@ -377,6 +493,10 @@ class _FastPaths(_LogitPaths):
         self.QT32[:, k, :] = ctr
 
     def add(self, ctr, cva, alive):
+        """Append one rule per fold: see _LogitPaths.add.
+
+        Returns the held-out losses and their error estimates (folds x penalties).
+        """
         F, A = (self.F, self.A)
         k = self.k + 1
         self.k = k
@@ -476,7 +596,11 @@ class _FastPaths(_LogitPaths):
         return (lv, err)
 
     def refine(self, f, a, k):
-        """Cell (f, a, k) by Newton to FAST_TOL: loss, error bound."""
+        """Compute one loss more precisely: fold f, penalty number a, first k rules.
+
+        Newton steps in float64 from the weights in ``hist``, with a new A at each step. Returns the
+        loss and its error estimate, or None if the steps fail.
+        """
         n, nv = (int(self.n_tr[f]), int(self.n_va[f]))
         Q = self.Q[f, :n, : k + 1]
         Qv = self.Qv[f, :nv, : k + 1]
@@ -526,13 +650,19 @@ class _FastPaths(_LogitPaths):
 
 
 def _widen(A, c):
+    """A copy of A with c columns on its last axis. The new ones hold zeros."""
     B = np.zeros(A.shape[:2] + (c,), dtype=A.dtype)
     B[:, :, : A.shape[2]] = A
     return B
 
 
 class _LeanPaths(_FastPaths):
-    """_FastPaths, float64 columns written by the growers, allocated as they grow."""
+    """_FastPaths with less memory, for many rows.
+
+    The training memberships exist only once, in float64. The functions that grow the paths write
+    them directly in ``Q``, through ``store``. Columns are added when they are needed, not all at
+    the start.
+    """
 
     def __init__(self, folds, y, alphas, kmax):
         F, A = (len(folds), len(alphas[0]))
@@ -575,6 +705,7 @@ class _LeanPaths(_FastPaths):
         self.Y32 = self.Y.astype(np.float32)
 
     def need(self, k):
+        """Make room for k columns."""
         if k > self.cap:
             c = int(min(self.kmax + 1, max(k, self.cap + LEAN_CAP // 2)))
             self.Q = _widen(self.Q, c)
@@ -583,6 +714,10 @@ class _LeanPaths(_FastPaths):
             self.cap = c
 
     def store(self, f, n):
+        """A function of k that gives the first k columns of Q to write in.
+
+        They are those of fold f, for its n training rows.
+        """
 
         def view(k):
             self.need(k)
@@ -611,17 +746,22 @@ class _LeanPaths(_FastPaths):
                 G[f, r] = Pr @ self.Q32[f, :, :k1] + pen[f, r] * th[f, r]
 
     def _hess(self, Qk, ni, na, w, pen, Hik, d):
+        """A^-1 by small groups, so that the temporary arrays stay near ``LEAN_TMP`` bytes."""
         c = max(1, int(LEAN_TMP // (8 * Qk.shape[1] * Qk.shape[2])))
         for s in range(0, ni.size, c):
             _FastPaths._hess(self, Qk, ni[s : s + c], na[s : s + c], w[s : s + c], pen, Hik, d)
 
     def _put(self, k, ctr, cva):
+        """Store the held-out memberships of rule k. The training ones are already in Q."""
         self.Qv[:, :, k] = cva
 
 
 def _copy_fold(src, dst, f):
-    """Fold f of a _LogitPaths (or _FastPaths) taken from another one on the same folds
-    and at the same rule count (its fold constants are the same)."""
+    """Copy all that ``src`` knows about fold f to ``dst``.
+
+    Both follow paths on the same folds, with the same penalties and number of rules. This serves
+    when two paths with the same first rules part ways: until then, only one of them did the work.
+    """
     dst.Q[f] = src.Q[f]
     dst.QT[f] = src.QT[f]
     dst.Qv[f] = src.Qv[f]
@@ -641,7 +781,10 @@ def _copy_fold(src, dst, f):
 
 
 def _sure_all_gt(x, ex, t, et):
-    """np.all(x > t) for x, t known within ex, et."""
+    """True if every x > t, for x and t known within ``ex`` and ``et``.
+
+    False if one x is surely below t. _Unsure otherwise.
+    """
     d = x - t
     m = ex + et
     if np.any(d < -m):
@@ -652,7 +795,11 @@ def _sure_all_gt(x, ex, t, et):
 
 
 def _sure_argmin(tot, et, pos):
-    """pos is the first minimum (or ties exactly)."""
+    """Check that ``pos`` is the place of the smallest total, for totals known within ``et``.
+
+    Totals exactly equal to the smallest one are not rivals. _Unsure if another total could be
+    smaller.
+    """
     b = float(tot[pos])
     gap = tot - b
     if not np.all(np.isfinite(et)):
@@ -664,7 +811,15 @@ def _sure_argmin(tot, et, pos):
 
 
 def _sure_select(loss, err, thr, ethr, coarse_rows):
-    """select(loss <= thr) of _fit_core."""
+    """The number of rules, configuration and penalty to use, for losses known within ``err``.
+
+    ``loss`` has the axes (configuration, number of rules, penalty). The smallest number of rules
+    with a loss of at most ``thr`` (known within ``ethr``) is taken. Among the losses that reach
+    ``thr`` at this number, the smallest wins, but if a configuration of ``coarse_rows`` (those with
+    few candidate bounds per column) is among them, only these compete.
+
+    Returns their three positions. _Unsure if the errors leave a doubt.
+    """
     d = thr - loss
     m = err + ethr
     yes = d > m
