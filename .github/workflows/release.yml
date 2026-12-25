@@ -29,7 +29,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-      - name: The tag, pyproject.toml and CHANGELOG.md must agree
+      - name: The tag, pyproject.toml, CHANGELOG.md and CITATION.cff must agree
         if: github.ref_type == 'tag'
         run: |
           version="$(uv version --short)"
@@ -37,8 +37,9 @@ jobs:
           base="${version%rc*}" # 0.1.0rc1 is described by the 0.1.0 section
           grep -qF "## [$base]" CHANGELOG.md
           grep -qxF "version: $base" CITATION.cff
-      - run: uv build
-      - run: uvx twine check --strict dist/*
+      # Nothing else may run here before the upload: it could change the files. ci.yml has checked
+      # the same build with twine.
+      - run: uv build --build-constraints .github/build-constraints.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist

@@ -30,8 +30,8 @@ jobs:
       - run: uv pip install --group lint
       - run: ruff check
       - run: ruff format --check
-      - run: uv build
-      - run: uvx twine check --strict dist/*
+      - run: uv build --build-constraints .github/build-constraints.txt
+      - run: uvx twine@7.0.0 check --strict dist/*
       # Installs what the README tells users to install, and nothing else from the project.
       # The tests come from the source distribution, which does not have all the files of git.
       - name: Run the README and guide examples of the source distribution against the wheel
