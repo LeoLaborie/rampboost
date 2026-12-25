@@ -1,0 +1,30 @@
+name: Weekly
+
+# Tests against the newest releases and release candidates of numpy, scipy and
+# scikit-learn, so that a break shows up here before users report it.
+# GitHub emails the maintainer when this fails.
+on:
+  schedule:
+    - cron: "23 5 * * 1" # Monday, 05:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upcoming:
+    name: upcoming versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+          activate-environment: true
+          enable-cache: false
+      - run: uv pip install --prerelease allow --only-binary numpy --only-binary scipy --only-binary scikit-learn --group test -e .
+      - run: uv pip list
+      - run: pytest -n auto

@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this software in your work, please cite it with these details."
+title: "rampboost: boosted fuzzy rules for tabular data"
+type: software
+authors:
+  - family-names: Laborie
+    given-names: Léo
+license: Apache-2.0
+repository-code: "https://github.com/LeoLaborie/rampboost"
+version: 0.1.0
+# Replace with the release date
+date-released: 2027-01-01

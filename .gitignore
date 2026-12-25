@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# This is a library: CI tests the oldest and the newest versions, not a lock file
+uv.lock
+
+# Benchmark data is downloaded by a script and never committed
+benchmarks/data/
+benchmarks/runs/
+
+# Saved models
+*.pkl
+*.pickle
+*.joblib
+
+# Machine and editor files
+.DS_Store
+.idea/
+.vscode/
+.env
+*.log
+

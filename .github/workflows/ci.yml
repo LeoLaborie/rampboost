@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call: # release.yml runs the same checks before it publishes
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: lint, build, README
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+          activate-environment: true
+      - run: uv pip install --group lint
+      - run: ruff check
+      - run: ruff format --check
+      - run: uv build
+      - run: uvx twine check --strict dist/*
+      # Installs what the README tells users to install, and nothing else from the project
+      - name: Run the README and guide examples against the built wheel
+        run: uv run --isolated --no-project --with dist/*.whl --with pytest --with pandas pytest tests/test_readme.py
+
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Linux, oldest versions", python: "3.11", options: "--resolution lowest-direct" }
+          - { name: "Linux, newest versions", python: "3.15", options: "" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          activate-environment: true
+      - run: uv pip install ${{ matrix.options }} --group test -e .
+      - run: uv pip list
+      - run: pytest -n auto
+
+  # macOS and Windows minutes are free in a public repository and expensive in a
+  # private one. While the repository is private, this job runs only when the
+  # workflow is started by hand. A skipped job costs nothing.
+  other-systems:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS 15 and 26: two versions of Apple Accelerate, which computes the matrix products
+        os: [macos-15, macos-26, windows-2025, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+          activate-environment: true
+      - run: uv pip install --group test -e .
+      - run: pytest -n auto

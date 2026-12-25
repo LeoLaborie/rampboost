@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # GitHub Actions only, one grouped pull request a month.
+  # Python dependencies have no upper bounds, so there is nothing to bump there.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

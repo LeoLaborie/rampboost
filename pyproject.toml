@@ -1,0 +1,72 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rampboost"
+version = "0.1.0.dev0"
+description = "Boosted fuzzy IF-THEN rules for tabular regression and binary classification. CPU only, scikit-learn compatible."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Léo Laborie" }]
+requires-python = ">=3.11"
+# Lower bounds are the oldest versions tested in CI. No upper bounds on purpose.
+dependencies = [
+  "numpy>=2.0",
+  "scipy>=1.15",
+  "scikit-learn>=1.6",
+  "threadpoolctl>=3.5", # older versions do not see the OpenBLAS inside scipy wheels
+]
+keywords = ["machine-learning", "tabular-data", "fuzzy-rules", "boosting", "rule-learning", "interpretability", "scikit-learn"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/LeoLaborie/rampboost"
+Changelog = "https://github.com/LeoLaborie/rampboost/blob/main/CHANGELOG.md"
+Issues = "https://github.com/LeoLaborie/rampboost/issues"
+
+[dependency-groups]
+test = ["pytest>=8.2", "pytest-xdist>=3.6", "pandas>=2.2.2"]
+# Pinned: a new ruff release must not turn CI red. Update it by hand.
+lint = ["ruff==0.17.8"]
+# Draws docs/figures/ramp.svg
+docs = ["matplotlib>=3.10"]
+dev = [{ include-group = "test" }, { include-group = "lint" }]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rampboost"]
+
+# An explicit list, so that nothing else in the folder can end up on PyPI.
+[tool.hatch.build.targets.sdist]
+only-include = ["src/rampboost", "tests", "docs", "examples", "CHANGELOG.md", "CITATION.cff"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# Written out, because the default list grows with ruff releases.
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# Matrix code: short names such as l, and zip over lists built together.
+"src/rampboost/_core/*" = ["E741", "B905"]
