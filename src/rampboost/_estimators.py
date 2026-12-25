@@ -59,6 +59,10 @@ class _BaseRampBoost(BaseEstimator):
         and :meth:`explain_text`. Numbers are rounded, so use :meth:`export_rules` to
         compute with the rules.
 
+        If ``X`` was an array, or a data frame whose column names are not all strings, the
+        rules call its columns x0, x1... by position. ``predict`` can then not check their
+        order. ``X.columns = X.columns.astype(str)`` turns numbers into names.
+
         Returns
         -------
         text : str
