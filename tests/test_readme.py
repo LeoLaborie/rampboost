@@ -43,6 +43,11 @@ PAGES = sorted(
 )
 SOURCES = sorted([*ROOT.glob("src/**/*.py"), *ROOT.glob("examples/*.py")])
 
+# The source distribution on PyPI has these tests, but not all the files that they read.
+needs_repository = pytest.mark.skipif(
+    not (ROOT / "benchmarks").is_dir(), reason="needs files that are only in the git repository"
+)
+
 # The printed numbers were made on this platform. The last digits can differ on another one.
 SAME_PLATFORM = sys.platform == "linux" and platform.machine() == "x86_64"
 
@@ -159,6 +164,7 @@ def test_numbers_quoted_in_the_readme():
     assert sum(count == 10 for count in columns.values()) == 1
 
 
+@needs_repository
 def test_number_of_datasets_used_to_develop():
     with (ROOT / "benchmarks" / "datasets.csv").open(newline="") as file:
         used = [row["used_to_develop"] == "yes" for row in csv.DictReader(file)]
@@ -200,6 +206,7 @@ def anchors(page):
     }
 
 
+@needs_repository
 @pytest.mark.parametrize("page", PAGES + SOURCES, ids=name)
 def test_links_to_this_repository(page):
     text = page.read_text(encoding="utf-8").replace("{_GUIDE}", _estimators._GUIDE)
@@ -219,6 +226,7 @@ def test_links_to_this_repository(page):
     assert not missing
 
 
+@needs_repository
 @pytest.mark.skipif(".dev" in rampboost.__version__, reason="some files are still to be added")
 @pytest.mark.parametrize(
     "page", [ROOT / "CONTRIBUTING.md", ROOT / "benchmarks" / "README.md"], ids=name

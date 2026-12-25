@@ -32,9 +32,12 @@ jobs:
       - run: ruff format --check
       - run: uv build
       - run: uvx twine check --strict dist/*
-      # Installs what the README tells users to install, and nothing else from the project
-      - name: Run the README and guide examples against the built wheel
-        run: uv run --isolated --no-project --with dist/*.whl --with pytest --with pandas pytest tests/test_readme.py
+      # Installs what the README tells users to install, and nothing else from the project.
+      # The tests come from the source distribution, which does not have all the files of git.
+      - name: Run the README and guide examples of the source distribution against the wheel
+        run: |
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          uv run --isolated --no-project --with dist/*.whl --with pytest --with pandas pytest "$RUNNER_TEMP"/rampboost-*/tests/test_readme.py
 
   linux:
     name: ${{ matrix.name }}
