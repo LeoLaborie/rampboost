@@ -53,7 +53,7 @@ The protocol below was written on 2026-12-25, before any score of this version w
 ### Limits
 
 - One fit is one process with one thread. It may use one hour of CPU time and 8 GB of memory, tuning and predictions included.
-- Kumo Tabular may use 16 GB. With 8 GB it would fail on the largest datasets, and those datasets would leave the comparison.
+- Kumo Tabular may use 16 GB. It reads all the rows at once and needs more memory than the others on wide tables. A dataset that it cannot finish leaves its comparison, so we gave it more room.
 - A fit over a limit is stopped and counts as a failure. It is not tried again. The same goes for a fit that has not finished 4 hours after its start: a process that is stuck uses no CPU time.
 - When the machine itself runs short of memory, the latest fit is stopped and run again later, alone. That is not a failure of the model.
 
@@ -85,15 +85,21 @@ uv pip install -p ../bench-env -r benchmarks/requirements.txt .
 uv venv -p 3.11 ../kumo-env
 uv pip install -p ../kumo-env -r benchmarks/requirements-kumo.txt
 
+../bench-env/bin/python benchmarks/tables.py  # the tables of this page, from our results
+
+rm benchmarks/results/*.csv  # our results: the scripts keep the lines they find there
 ../bench-env/bin/python benchmarks/download.py
 ../bench-env/bin/python benchmarks/run.py --jobs 8 --python-kumo ../kumo-env/bin/python
+../bench-env/bin/python benchmarks/timing.py
+../bench-env/bin/python benchmarks/max_rules.py
 ../bench-env/bin/python benchmarks/tables.py
 ```
 
-- `run.py` keeps the lines already in `results/scores.csv` and runs only what is missing. You can stop it with Ctrl-C and start the same command again. To repeat a fit, delete its line. To start from nothing, delete the file.
+- `run.py` runs only the fits that have no line in `results/scores.csv`. You can stop it with Ctrl-C and start the same command again. To repeat one fit, delete its line.
+- Kumo Tabular downloads its weights from Hugging Face the first time. Without `--python-kumo`, its lines say `not run`.
 - It starts the longest fits first, and no fit that would leave less than 3 GB of memory free.
 - `--models` and `--datasets` run a part of the benchmark. `--pilot` runs one fold of ten datasets and writes to `runs/pilot/`, not to `results/`.
-- `timing.py` and `max_rules.py` make the last two tables. Run them on a machine that does nothing else.
+- Run `timing.py` on a machine that does nothing else.
 
 One fit alone, for example fold 0 of `1027_ESL`:
 

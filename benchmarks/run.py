@@ -33,17 +33,18 @@ COLUMNS = "dataset fold model version r2 rmse f1_macro auc cpu_seconds peak_gb r
 ONE_THREAD = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 LIBC = ctypes.CDLL(None)
 
-# What one fit takes, roughly: CPU seconds for 1,000 rows and 10 columns, power of the rows, power
-# of the columns; then GB of memory, GB per 1,000 rows, GB per 100 columns. It decides the order of
-# the fits, how many run together and the time left that is printed. It never changes a score.
+# What one fit takes, roughly, from the pilot: CPU seconds for 1,000 rows and 10 columns, power of
+# the rows, power of the columns; then GB of memory, GB per 1,000 rows, GB per million cells. It
+# decides the order of the fits, how many run together and the time left that is printed. It never
+# changes a score.
 COST = {
-    "linear": (3, 0.4, 0.5, 0.3, 0.05, 0.05),
-    "lightgbm": (8, 0.5, 0.4, 0.3, 0.05, 0.05),
-    "xgboost": (10, 0.5, 0.5, 0.3, 0.05, 0.05),
-    "ebm": (60, 0.6, 0.7, 0.5, 0.1, 0.1),
-    "kumo": (30, 1.1, 0.4, 1.0, 0.5, 0.3),
-    "rampboost-compact": (20, 0.6, 0.6, 0.5, 0.1, 0.1),
-    "rampboost": (120, 0.9, 0.7, 0.5, 0.2, 0.1),
+    "linear": (0.5, 0.2, 0.4, 0.2, 0, 0.1),
+    "lightgbm": (7, 0.45, 0.45, 0.2, 0, 0.1),
+    "xgboost": (12, 0.5, 0.4, 0.2, 0, 0.1),
+    "ebm": (60, 0.3, 1, 0.5, 0, 4),
+    "kumo": (35, 1.2, 0.4, 0.8, 0.04, 5),
+    "rampboost-compact": (12, 0.5, 0.4, 0.5, 0.05, 0.1),
+    "rampboost": (70, 0.8, 0.6, 0.5, 0.2, 0.1),
 }
 
 # Small, wide, long and simulated tables: chosen to find failures and to estimate the time.
@@ -59,14 +60,13 @@ class Fit:
         self.key = (dataset["name"], str(fold), model)
         self.model, self.python = model, python
         rows, columns = int(dataset["rows"]) / 1000, int(dataset["columns"])
-        seconds, power_rows, power_columns, gb, gb_rows, gb_columns = COST[model]
+        seconds, power_rows, power_columns, gb, gb_rows, gb_cells = COST[model]
         seconds *= rows**power_rows * (columns / 10) ** power_columns
         self.expected_seconds = min(seconds, CPU_LIMIT)
-        self.expected_gb = gb + gb_rows * rows + gb_columns * columns / 100
-        # With 8 GB, Kumo Tabular would fail on the largest tables, which would leave the count.
+        # Kumo Tabular reads all the rows at once: with 8 GB, more wide tables could leave the count.
         self.limit_gb = 16 if model == "kumo" else 8
-        # Two fits of Kumo Tabular on more than 10,000 training rows could fill the memory.
-        self.is_large_kumo = model == "kumo" and rows * (N_FOLDS - 1) / N_FOLDS > 10
+        gb += gb_rows * rows + gb_cells * rows * min(columns, 500) / 1000  # 500: its limit
+        self.expected_gb = min(gb, self.limit_gb)
         self.is_alone = False
 
     def start(self, logs):
@@ -149,11 +149,7 @@ def choose(waiting, running):
     """The longest fit that leaves RESERVE free once every running fit has reached its peak."""
     promised = sum(max(0, fit.expected_gb - fit.current_gb) for fit in running)
     room = free_gb() - promised - RESERVE
-    large_kumo_runs = any(fit.is_large_kumo for fit in running)
-    for fit in waiting:
-        if fit.expected_gb < room and not (fit.is_large_kumo and large_kumo_runs):
-            return fit
-    return None
+    return next((fit for fit in waiting if fit.expected_gb < room), None)
 
 
 class Scores:
@@ -240,8 +236,7 @@ def progress(fits, rows, waiting, running, jobs):
     left = [seconds(fit) for fit in waiting] + [
         max(0, seconds(fit) - fit.cpu_seconds) for fit in running
     ]
-    in_a_row = sum(seconds(fit) for fit in waiting if fit.is_large_kumo)
-    hours = max(sum(left) / jobs, in_a_row) / 3600
+    hours = max([sum(left) / jobs, *left]) / 3600
     return (
         f"{time.strftime('%H:%M')}  {len(done)} of {len(fits)} fits done, {failed} of them without "
         f"a score. {len(running)} running, {len(waiting)} waiting, about {hours:.1f} h left. "

@@ -118,7 +118,12 @@ def fit_ebm(X, y, task):
 
 
 class KumoModel:
-    """Kumo Tabular with the two methods that evaluate() needs. It computes nothing before predict."""
+    """Kumo Tabular with the two methods that evaluate() needs.
+
+    It has no training: it reads the training rows together with the rows to predict. Its own fit
+    and predict give the same output, but keep the 8 estimators in memory at once. A direct call
+    takes them one by one, and needs less than half the memory on large tables.
+    """
 
     def __init__(self, X, y, task):
         import torch
@@ -126,18 +131,21 @@ class KumoModel:
 
         torch.set_num_threads(1)
         self.model = KumoTabular(size="small", device="cpu")
-        target = torch.as_tensor(y, dtype=torch.float32 if task == "regression" else torch.int64)
-        self.model.fit(
-            torch.as_tensor(X, dtype=torch.float32),
-            target.reshape(-1, 1),
-            num_estimators=8,  # the number used in its paper for this size
-            generator=torch.Generator().manual_seed(SEED),
-        )
+        self.X = torch.as_tensor(X, dtype=torch.float32)
+        y_type = torch.float32 if task == "regression" else torch.int64
+        self.y = torch.as_tensor(y, dtype=y_type).reshape(-1, 1)
 
     def predict_proba(self, X):
         import torch
 
-        return self.model.predict(torch.as_tensor(X, dtype=torch.float32)).numerical.numpy()
+        output = self.model(
+            self.X,
+            self.y,
+            torch.as_tensor(X, dtype=torch.float32),
+            num_estimators=8,  # the number used in its paper for this size
+            generator=torch.Generator().manual_seed(SEED),
+        )
+        return output.numerical.numpy()
 
     def predict(self, X):
         # In regression, the output is 999 quantiles. Their mean suits a squared error, as in R².
