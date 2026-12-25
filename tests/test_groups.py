@@ -31,6 +31,15 @@ def test_no_group_is_on_both_sides_of_a_fold(task, n_groups):
         assert set(groups[train]).isdisjoint(groups[held_out])
 
 
+def test_a_classifier_can_use_groups_on_a_few_rows():
+    y = np.arange(8) % 2
+    groups = np.array([0, 0, 1, 1, 2, 2, 3, 4])  # 5 groups, but only 4 rows in each class
+    folds = _folds(_Settings("binary", 0), y.astype(float), groups)
+    assert len(folds) >= 2
+    for train, held_out in folds:
+        assert set(groups[train]).isdisjoint(groups[held_out])
+
+
 @pytest.mark.parametrize(
     ("model", "y"),
     [(RampBoostRegressor(compact=True), Y), (RampBoostClassifier(compact=True), GROUP_EFFECT > 0)],

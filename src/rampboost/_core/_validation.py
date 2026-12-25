@@ -85,12 +85,14 @@ def _row_folds(cfg, y, seed):
 
 
 def _group_folds(cfg, y, groups, seed):
-    """One cut of the rows that keeps each group in one part. With fewer groups than parts, there
-    are as many parts as groups. In classification, a part can be empty, or leave a single class to
-    the training rows: ``_folds`` removes these folds."""
+    """One cut of the rows that keeps each group in one part. With few groups, or with few rows in
+    both classes, there are fewer than 5 parts. In classification, a part can be empty, or leave a
+    single class to the training rows: ``_folds`` removes these folds."""
     rows = np.zeros(len(y))
     n_parts = min(cfg.cv_folds, len(np.unique(groups)))
     if cfg.task == "binary":
+        # scikit-learn refuses more parts than rows in the largest class.
+        n_parts = min(n_parts, int(np.bincount(y.astype(int)).max()))
         splitter = StratifiedGroupKFold(n_splits=n_parts, shuffle=True, random_state=seed)
         return splitter.split(rows, y.astype(int), groups)
     splitter = GroupKFold(n_splits=n_parts, shuffle=True, random_state=seed)
