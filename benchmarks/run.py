@@ -39,17 +39,17 @@ ONE_THREAD = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THRE
 LIBC = ctypes.CDLL(None)
 
 # What one fit takes, roughly, from the pilot: CPU seconds for 1,000 rows and 10 columns, power of
-# the rows, power of the columns; then GB of memory, GB per 1,000 rows, GB per million cells. It
-# decides the order of the fits, how many run together and the time left that is printed. It never
-# changes a score.
+# the rows, power of the columns; then GB of memory, plus GB per 1,000 rows, per 1,000 columns and
+# per million cells. It decides the order of the fits, how many run together and the time left that
+# is printed. It never changes a score.
 COST = {
-    "linear": (0.5, 0.2, 0.4, 0.2, 0, 0.1),
-    "lightgbm": (7, 0.45, 0.45, 0.2, 0, 0.1),
-    "xgboost": (12, 0.5, 0.4, 0.2, 0, 0.1),
-    "ebm": (60, 0.3, 1, 0.5, 0, 4),
-    "kumo": (35, 1.2, 0.4, 0.8, 0.04, 5),
-    "rampboost-compact": (12, 0.5, 0.4, 0.5, 0.05, 0.1),
-    "rampboost": (70, 0.8, 0.6, 0.5, 0.3, 0.1),
+    "linear": (0.5, 0.2, 0.4, 0.2, 0, 0, 0.1),
+    "lightgbm": (7, 0.45, 0.45, 0.2, 0, 0, 0.1),
+    "xgboost": (12, 0.5, 0.4, 0.2, 0, 0, 0.1),
+    "ebm": (60, 0.3, 1, 0.4, 0, 2.2, 0),
+    "kumo": (35, 1.2, 0.4, 0.8, 0.04, 0, 5),
+    "rampboost-compact": (12, 0.5, 0.4, 0.5, 0.05, 0, 0.1),
+    "rampboost": (70, 0.8, 0.6, 0.5, 0.3, 0, 0.1),
 }
 
 # Small, wide, long and simulated tables: chosen to find failures and to estimate the time.
@@ -65,12 +65,13 @@ class Fit:
         self.key = (dataset["name"], str(fold), model)
         self.model, self.python = model, python
         rows, columns = int(dataset["rows"]) / 1000, int(dataset["columns"])
-        seconds, power_rows, power_columns, gb, gb_rows, gb_cells = COST[model]
+        seconds, power_rows, power_columns, gb, gb_rows, gb_columns, gb_cells = COST[model]
         seconds *= rows**power_rows * (columns / 10) ** power_columns
         self.expected_seconds = min(seconds, CPU_LIMIT)
         # Kumo Tabular reads all the rows at once: with 8 GB, more wide tables could leave the count.
         self.limit_gb = 16 if model == "kumo" else 8
-        gb += gb_rows * rows + gb_cells * rows * min(columns, 500) / 1000  # 500: its limit
+        cells = rows * min(columns, 500) / 1000  # Kumo Tabular reads at most 500 columns at once
+        gb += gb_rows * rows + gb_columns * columns / 1000 + gb_cells * cells
         self.expected_gb = min(gb, self.limit_gb)
         self.is_alone = False  # True: no other fit runs at the same time
 
@@ -249,9 +250,11 @@ def progress(fits, scores, waiting, running, alone, jobs):
         return min(CPU_LIMIT, ratio * fit.expected_seconds)
 
     def seconds_left(fit):
-        """A fit that is longer than expected may go up to the limit."""
+        """A fit already longer than expected counts for as much time again."""
         end = seconds(fit)
-        return (end if end > fit.cpu_seconds else CPU_LIMIT) - fit.cpu_seconds
+        if end <= fit.cpu_seconds:
+            end = min(CPU_LIMIT, 2 * fit.cpu_seconds)
+        return end - fit.cpu_seconds
 
     together = [seconds(fit) for fit in waiting] + [seconds_left(fit) for fit in running]
     one_by_one = sum(seconds(fit) for fit in alone)
@@ -382,7 +385,7 @@ def main():
     known = json.loads(path.read_text()) if path.exists() else {}  # by a run of other models
     path.write_text(json.dumps(known | machine() | environments, indent=1) + "\n")
 
-    os.nice(19)  # every other program goes first
+    os.nice(19)  # the lowest priority: the machine stays usable
     try:
         given_up = run(ready, scores, arguments.jobs, logs)
     except KeyboardInterrupt:
