@@ -1,15 +1,29 @@
-from scipy.linalg import cho_factor
-from scipy.linalg import cho_solve
-from scipy.linalg.lapack import dpotrf
-from scipy.linalg.lapack import dpotrs
-from scipy.linalg.lapack import spotrf
-from scipy.linalg.lapack import spotrs
-from scipy.special import ndtri
 import math
+
 import numpy as np
-from ._config import ALPHA_MULT, BOTH, DUAL_REFINE, KLR_FLOOR, KLR_ITER, KLR_SLOW, KLR_TOL, MAX_NEWTON, PEN0, PRIMAL_RATIO, RANK, RAW, S4_SAFE, S4_SLOW
+from scipy.linalg import cho_factor, cho_solve
+from scipy.linalg.lapack import dpotrf, dpotrs, spotrf, spotrs
+from scipy.special import ndtri
+
+from ._config import (
+    ALPHA_MULT,
+    BOTH,
+    DUAL_REFINE,
+    KLR_FLOOR,
+    KLR_ITER,
+    KLR_SLOW,
+    KLR_TOL,
+    MAX_NEWTON,
+    PEN0,
+    PRIMAL_RATIO,
+    RANK,
+    RAW,
+    S4_SAFE,
+    S4_SLOW,
+)
 from ._linalg import _ridge_solve
 from ._loss import _logloss_sum, _loss, _sig, _sigmoid
+
 
 def _z_stats(X):
     """Centre, scale and clip range (in standard units) of every variable."""
@@ -30,12 +44,14 @@ def _z_stats(X):
                 hi[j] = (float(xo.max()) - mj) / sj
     return (m, s, lo, hi)
 
+
 def _z_values(X, stats):
     """Standardised variables clipped to the training range; missing -> 0 (mean)."""
     m, s, lo, hi = stats
     Z = np.clip((X - m) / s, lo, hi)
     Z[np.isnan(Z)] = 0.0
     return Z
+
 
 def _rank_stats(X):
     """Per variable: sorted distinct training values and their rank-Gauss scores."""
@@ -61,6 +77,7 @@ def _rank_stats(X):
         out.append((u, (sc - mu) / sd))
     return out
 
+
 def _rank_values(X, rstats):
     """Rank-Gauss scores, interpolated between training values, clamped outside their
     range; missing -> 0 (mean)."""
@@ -74,6 +91,7 @@ def _rank_values(X, rstats):
         Z[ok, j] = np.interp(x[ok], u, sc)
     return Z
 
+
 def _slope_inputs(X, form, zs, rs):
     if form == RAW:
         return _z_values(X, zs)
@@ -81,10 +99,12 @@ def _slope_inputs(X, form, zs, rs):
         return _rank_values(X, rs)
     return np.hstack([_z_values(X, zs), _rank_values(X, rs)])
 
+
 def _centres(M, Z):
     """Membership-weighted mean of every slope input within every rule (K x d)."""
     s = M.sum(axis=0)
     return M.T @ Z / np.maximum(s, 1e-12)[:, None]
+
 
 def _tsk_design(M, Z, C=None):
     """[1, memberships, membership_k * (z_j - c_kj) for every rule k and input j]."""
@@ -95,12 +115,14 @@ def _tsk_design(M, Z, C=None):
         S = (M[:, :, None] * (Z[:, None, :] - C[None, :, :])).reshape(n, K * Z.shape[1])
     return np.column_stack([np.ones(n), M, S])
 
+
 def _tsk_pen(K, d, alpha, lam):
     pen = np.empty(1 + K + K * d)
     pen[0] = PEN0
-    pen[1:1 + K] = alpha
-    pen[1 + K:] = lam
+    pen[1 : 1 + K] = alpha
+    pen[1 + K :] = lam
     return pen
+
 
 def _slope_gram(Ma, Za, Mb, Zb, C=None):
     """Inner products S_a S_b' of the TSK-1 slope blocks of two row sets, without
@@ -112,6 +134,7 @@ def _slope_gram(Ma, Za, Mb, Zb, C=None):
     Ab = Zb @ C.T
     cc = np.sum(C * C, axis=1)
     return G - Ma * Aa @ Mb.T - Ma @ (Mb * Ab).T + Ma * cc[None, :] @ Mb.T
+
 
 def _klr(Kt, y, a0=None):
     """Ridge logistic fit in kernel form (Kt = Q diag(pen)^-1 Q', f = Kt a): chord steps
@@ -173,9 +196,11 @@ def _klr(Kt, y, a0=None):
         last, fresh = (dec, False)
     return a
 
+
 def _primal(n, p):
     """True when the primal form (p coefficients) is cheaper than the kernel form."""
     return p <= PRIMAL_RATIO * n
+
 
 def _plr(Q, y, pen, th0=None):
     """_klr in primal form (theta), the factor being that of Q'WQ + diag(pen)."""
@@ -232,9 +257,10 @@ def _plr(Q, y, pen, th0=None):
         last, fresh = (dec, False)
     return th
 
+
 def _gram32(Q, sw, pen):
     Qw = np.empty(Q.shape, dtype=np.float32)
-    np.multiply(Q, sw[:, None], out=Qw, casting='same_kind')
+    np.multiply(Q, sw[:, None], out=Qw, casting="same_kind")
     Gw = (Qw.T @ Qw).astype(np.float64)
     del Qw
     fac, info = dpotrf(Gw + np.diag(pen), lower=1, clean=0, overwrite_a=1)
@@ -244,6 +270,7 @@ def _gram32(Q, sw, pen):
     Gw = Qw.T @ Qw
     fac, info = dpotrf(Gw + np.diag(pen), lower=1, clean=0, overwrite_a=1)
     return (Gw, fac) if info == 0 else (None, None)
+
 
 def _plr_b(Q, y, pen, th0, Gw, Qv, yv, tol=KLR_TOL, slow=S4_SLOW):
     """_plr, first factor from the last fit's Gram Gw, refreshed past S4_SLOW: fit,
@@ -300,8 +327,11 @@ def _plr_b(Q, y, pen, th0, Gw, Qv, yv, tol=KLR_TOL, slow=S4_SLOW):
     gv = Qv.T @ (_sig(fv) - yv)
     gh = float(gv @ dpotrs(fac, gv, lower=1)[0])
     tail = math.sqrt(max(dec, 0.0)) / (1.0 - math.sqrt(rho))
-    err = S4_SAFE * math.sqrt(max(gh, 0.0)) * (tail + 4.0 * math.sqrt(tol * (1.0 + abs(obj)))) + 1e-12 * abs(_logloss_sum(yv, fv))
+    err = S4_SAFE * math.sqrt(max(gh, 0.0)) * (
+        tail + 4.0 * math.sqrt(tol * (1.0 + abs(obj)))
+    ) + 1e-12 * abs(_logloss_sum(yv, fv))
     return (th, fv, err if np.isfinite(err) else np.inf, Gw)
+
 
 def _klr_exact(Kt, y):
     """Newton for the same minimiser (R&W alg. 3.1, step halving), for the final model."""
@@ -340,6 +370,7 @@ def _klr_exact(Kt, y):
             break
     return a
 
+
 def _dual_ridge(Kt, y, Kv):
     """Kernel-form ridge with a free intercept (Kt = Q diag(pen)^-1 Q' without it):
     predicts Kv a + b, where (Kt + I) a + b = y and sum(a) = 0."""
@@ -354,6 +385,7 @@ def _dual_ridge(Kt, y, Kv):
     a = sol[:, 0] - b * sol[:, 1]
     return Kv @ a + b
 
+
 def _dual_ridge_pen(Kt, y, Kv, pen0):
     """_dual_ridge, intercept penalised by pen0 (Sherman-Morrison on 1 1' / pen0), as
     the primal ridge. Kt is overwritten; None if not positive definite."""
@@ -365,6 +397,7 @@ def _dual_ridge_pen(Kt, y, Kv, pen0):
     sol = dpotrs(fac, np.column_stack([y, np.ones(n)]), lower=1)[0]
     b0 = float(sol[:, 0].sum()) / (pen0 + float(sol[:, 1].sum()))
     return Kv @ (sol[:, 0] - b0 * sol[:, 1]) + b0
+
 
 def _dual_fast(Kt, y, Kv, pen0):
     n = y.size
@@ -382,6 +415,7 @@ def _dual_fast(Kt, y, Kv, pen0):
             return Kv @ (X[:, 0] - b0 * X[:, 1]) + b0
     return None
 
+
 def _slope_gram_mm(MM, Ma, Za, Mb, Zb, C=None):
     """_slope_gram with the membership Gram Ma Mb' given."""
     G = MM * (Za @ Zb.T)
@@ -391,6 +425,7 @@ def _slope_gram_mm(MM, Ma, Za, Mb, Zb, C=None):
     Ab = Zb @ C.T
     cc = np.sum(C * C, axis=1)
     return G - Ma * Aa @ Mb.T - Ma @ (Mb * Ab).T + Ma * cc[None, :] @ Mb.T
+
 
 def _curve_opt(xs, tot):
     """Abscissa of the minimum of a curve known on a grid: the vertex of the parabola
@@ -406,6 +441,7 @@ def _curve_opt(xs, tot):
         return x1
     return float(min(max(0.5 * (x0 + x1) - d1 / (2.0 * curv), x0), x2))
 
+
 def _press(Kt, y):
     """Leave-one-out squared error of the kernel-form ridge fit with a free intercept:
     G = (Kt + I)^-1, g = G 1, residuals a = G y - b g, b = g'y / 1'g, divided by
@@ -417,6 +453,7 @@ def _press(Kt, y):
     a = G @ y - float(g @ y) / den * g
     p = np.diag(G) - g * g / den
     return float(np.mean((a / np.maximum(p, 1e-09)) ** 2))
+
 
 def _dual_ridge_coef(M, Z, C, y, al, lam, pen0):
     """Coefficients of the primal ridge on _tsk_design(M, Z, C) with penalties _tsk_pen,
@@ -437,6 +474,7 @@ def _dual_ridge_coef(M, Z, C, y, al, lam, pen0):
     if C is not None:
         sl -= Ma[:, None] * C
     return np.concatenate([[b0], Ma / al, sl.ravel() / lam])
+
 
 def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0):
     """Primal TSK-1 fit of one fold as in stage 4: {col: (loss, predictions)}."""
@@ -462,10 +500,13 @@ def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0):
     out = {}
     for col in cols:
         a_i, s_i = divmod(col - 1, n_s)
-        th = _ridge_solve(G, c, _tsk_pen(K, dd, alpha * ALPHA_MULT[a_i], cfg.slope_grid[s_i] * len(tr) * h0))
+        th = _ridge_solve(
+            G, c, _tsk_pen(K, dd, alpha * ALPHA_MULT[a_i], cfg.slope_grid[s_i] * len(tr) * h0)
+        )
         fv = Qva @ th
         out[col] = (_loss(cfg, y[va], fv), fv)
     return out
+
 
 def _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0):
     tr, va = fold
@@ -483,6 +524,8 @@ def _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0):
         a_i, s_i = divmod(col - 1, len(cfg.slope_grid))
         am = ALPHA_MULT[a_i]
         lam = cfg.slope_grid[s_i] * len(tr) * h0
-        fv = _dual_ridge_pen(MM / (alpha * am) + S / lam, y[tr], MMv / (alpha * am) + Sv / lam, PEN0)
+        fv = _dual_ridge_pen(
+            MM / (alpha * am) + S / lam, y[tr], MMv / (alpha * am) + Sv / lam, PEN0
+        )
         out[col] = (np.inf, fv) if fv is None else (_loss(cfg, y[va], fv), fv)
     return out

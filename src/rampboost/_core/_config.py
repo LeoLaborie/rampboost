@@ -1,5 +1,6 @@
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
+
 import numpy as np
 
 MAX_RULES = 100
@@ -114,6 +115,7 @@ STACK_RULES = 200
 SE_MULT = 1.0
 GP_ON = True
 
+
 class _Monitor:
     """What the core tells its caller: progress lines and steps that failed."""
 
@@ -127,6 +129,7 @@ class _Monitor:
 
     def failed(self, step, error):
         self.failures.append(step + ": " + str(error))
+
 
 @dataclass(frozen=True)
 class _Settings:
@@ -148,6 +151,8 @@ class _Settings:
     ext_depth_max: object = EXT_DEPTH_MAX
     merge_rules: object = True
     monitor: object = None
+
+
 GP_PROTO = 100
 GP_ROOM = 10
 GP_ITER = 100

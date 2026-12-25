@@ -1,6 +1,8 @@
-from scipy.linalg import solve_triangular
 import math
+
 import numpy as np
+from scipy.linalg import solve_triangular
+
 from ._candidates import _IncProj
 from ._config import BIG_ROWS, LEAN_CAP, MAX_SWAPS, NOVELTY_MIN, PEN0, SWAP_TOL, SWAP_TRY
 from ._hat import _HatInc
@@ -8,6 +10,7 @@ from ._labels import _Ctx, _rule_matrix
 from ._linalg import _gs_add, _gs_basis, _ut, _ut_tri
 from ._loss import _bias0, _dispersion, _gh, _objective, _refit, _refit_lag
 from ._search import _search, _search_hb, _search_hinc
+
 
 class _PathState:
     """State of _grow_steps between two rules (one fold, one vocabulary, no depth): the
@@ -19,7 +22,14 @@ class _PathState:
         self.chb = chb
         Phi, Phi2, _, _, cov1, _, _ = ctx
         n = len(y)
-        self.model, self.ctx, self.y, self.kmax, self.alpha, self.hb = (model, ctx, y, kmax, alpha, hb)
+        self.model, self.ctx, self.y, self.kmax, self.alpha, self.hb = (
+            model,
+            ctx,
+            y,
+            kmax,
+            alpha,
+            hb,
+        )
         self.chosen = set()
         self.Q = np.ones((n, 1))
         self.QT = np.ones((1, n))
@@ -37,7 +47,14 @@ class _PathState:
 
     def copy(self):
         c = _PathState()
-        c.model, c.ctx, c.y, c.kmax, c.alpha, c.hb = (self.model, self.ctx, self.y, self.kmax, self.alpha, self.hb)
+        c.model, c.ctx, c.y, c.kmax, c.alpha, c.hb = (
+            self.model,
+            self.ctx,
+            self.y,
+            self.kmax,
+            self.alpha,
+            self.hb,
+        )
         c.chb = self.chb
         c.chosen = set(self.chosen)
         c.Q, c.QT, c.theta = (self.Q, self.QT, self.theta)
@@ -59,18 +76,60 @@ class _PathState:
         novel = self.nov_ok & (self.nov < self.nov_bar)
         self.lag = None
         levels = []
-        if hb is None or hb[3]['own'].size:
+        if hb is None or hb[3]["own"].size:
             Ut = _ut(Q, h, pen, QT=self.QT)
-            _search(Phi, Phi2, Phi32, cov1, var_of, g, h, Ut, self.E[:self.r], _dispersion(model.cfg, g), alpha, depth, min_cov, max_cov, self.chosen, None if hb is None else hb[:3], novel=novel, levels=levels, bar_skip=model.task == 'binary', haux=None if hb is None else hb[3], chb=self.chb)
+            _search(
+                Phi,
+                Phi2,
+                Phi32,
+                cov1,
+                var_of,
+                g,
+                h,
+                Ut,
+                self.E[: self.r],
+                _dispersion(model.cfg, g),
+                alpha,
+                depth,
+                min_cov,
+                max_cov,
+                self.chosen,
+                None if hb is None else hb[:3],
+                novel=novel,
+                levels=levels,
+                bar_skip=model.task == "binary",
+                haux=None if hb is None else hb[3],
+                chb=self.chb,
+            )
         elif len(y) >= BIG_ROWS:
             Ut, Lc, hQ = _ut_tri(Q, h, pen, keep=True)
-            if model.task == 'binary':
+            if model.task == "binary":
                 self.lag = (Lc, hQ)
             del Lc, hQ
         else:
             Ut = _ut_tri(Q, h, pen, QT=self.QT)
-        if hb is not None and (not hb[3]['own'].size):
-            _search_hb(Phi, Phi2, Phi32, cov1, var_of, g, h, Ut, self.E[:self.r], _dispersion(model.cfg, g), alpha, depth, min_cov, max_cov, self.chosen, hb, novel=novel, levels=levels, bar_skip=model.task == 'binary')
+        if hb is not None and (not hb[3]["own"].size):
+            _search_hb(
+                Phi,
+                Phi2,
+                Phi32,
+                cov1,
+                var_of,
+                g,
+                h,
+                Ut,
+                self.E[: self.r],
+                _dispersion(model.cfg, g),
+                alpha,
+                depth,
+                min_cov,
+                max_cov,
+                self.chosen,
+                hb,
+                novel=novel,
+                levels=levels,
+                bar_skip=model.task == "binary",
+            )
         return levels
 
     def apply(self, best):
@@ -99,6 +158,7 @@ class _PathState:
             self.nov = self.nov + (E[r] @ Phi) ** 2
             self.r = r + 1
         self.k += 1
+
 
 class _DepthFamily:
     """Fold paths of the configurations (v, 1), (v, 2), ... of one vocabulary on one fold.
@@ -146,6 +206,7 @@ class _DepthFamily:
                 self.pend[e] = None if res.get(e) is None else res[e][1]
         return None if res.get(d) is None else res[d][1]
 
+
 def _family_steps(fam, d):
     """Generator of the rules of depth d of a _DepthFamily (as _grow_steps yields them)."""
     while True:
@@ -154,12 +215,14 @@ def _family_steps(fam, d):
             return
         yield rule
 
+
 def _replay_steps(rules, gen):
     """The rules a path generator already yielded, then the generator itself."""
     for rule in list(rules):
         yield rule
     for rule in gen:
         yield rule
+
 
 def _grow_inc(cfg, ctx, y, depth, kmax, alpha, start, depth2, switch):
     """_grow from start (squared loss, plain residuals), U' grown by bordering."""
@@ -183,14 +246,31 @@ def _grow_inc(cfg, ctx, y, depth, kmax, alpha, start, depth2, switch):
     for j in range(kq):
         r = _gs_add(E, r, Q[:, j])
     P = U[:kq] @ Phi
-    inc = _IncProj(Phi32, np.einsum('kl,kl->l', P, P))
+    inc = _IncProj(Phi32, np.einsum("kl,kl->l", P, P))
     ones = np.ones(n)
     for _ in range(kmax - len(rules)):
         Ut = U[:kq]
         g = y - Ut.T @ np.array(z)
         inc.Ut = Ut
         dpt = depth2 if switch is not None and len(rules) >= switch else depth
-        best = _search(Phi, Phi2, Phi32, cov1, var_of, g, ones, Ut, E[:r], _dispersion(cfg, g), alpha, dpt, min_cov, max_cov, chosen, inc=inc)
+        best = _search(
+            Phi,
+            Phi2,
+            Phi32,
+            cov1,
+            var_of,
+            g,
+            ones,
+            Ut,
+            E[:r],
+            _dispersion(cfg, g),
+            alpha,
+            dpt,
+            min_cov,
+            max_cov,
+            chosen,
+            inc=inc,
+        )
         if best is None or not best[0] > 1e-12:
             break
         _, rule, m = best
@@ -208,9 +288,10 @@ def _grow_inc(cfg, ctx, y, depth, kmax, alpha, start, depth2, switch):
         r = _gs_add(E, r, m)
     return rules
 
+
 def _grow_steps(cfg, ctx, y, depth, kmax, alpha, hb=None, force=False):
     """_grow (no warm start, depth switch or leave-one-out), one rule per step; the
-        span basis grows by Gram-Schmidt."""
+    span basis grows by Gram-Schmidt."""
     Phi, Phi2, Phi32, var_of, cov1, min_cov, max_cov = ctx
     n = len(y)
     chosen = set()
@@ -232,7 +313,26 @@ def _grow_steps(cfg, ctx, y, depth, kmax, alpha, hb=None, force=False):
         Ut, Lc, hQ = _ut_tri(Q, h, pen, keep=True)
         lag = (Lc, hQ)
         del Lc, hQ
-        best = _search_hb(Phi, Phi2, Phi32, cov1, var_of, g, h, Ut, E[:r], _dispersion(cfg, g), alpha, depth, min_cov, max_cov, chosen, hb, novel=novel, bar_skip=True)
+        best = _search_hb(
+            Phi,
+            Phi2,
+            Phi32,
+            cov1,
+            var_of,
+            g,
+            h,
+            Ut,
+            E[:r],
+            _dispersion(cfg, g),
+            alpha,
+            depth,
+            min_cov,
+            max_cov,
+            chosen,
+            hb,
+            novel=novel,
+            bar_skip=True,
+        )
         del Ut
         if best is None or not best[0] > 1e-12:
             return
@@ -253,6 +353,7 @@ def _grow_steps(cfg, ctx, y, depth, kmax, alpha, hb=None, force=False):
             nov = nov + (E[r] @ Phi) ** 2
             r += 1
         yield rule
+
 
 def _grow_lean(cfg, ctx, y, depth, kmax, alpha, hb, store):
     """_grow_steps on a _RowsPhi, columns written to store."""
@@ -276,7 +377,26 @@ def _grow_lean(cfg, ctx, y, depth, kmax, alpha, hb, store):
         pen[0] = PEN0
         novel = nov_ok & (nov < nov_bar)
         Ut, Lc, hQ = _ut_tri(Q, h, pen, keep=True)
-        best = _search_hb(Phi, None, None, cov1, var_of, g, h, Ut, E[:r], _dispersion(cfg, g), alpha, depth, min_cov, max_cov, chosen, hb, novel=novel, bar_skip=cfg.task == 'binary')
+        best = _search_hb(
+            Phi,
+            None,
+            None,
+            cov1,
+            var_of,
+            g,
+            h,
+            Ut,
+            E[:r],
+            _dispersion(cfg, g),
+            alpha,
+            depth,
+            min_cov,
+            max_cov,
+            chosen,
+            hb,
+            novel=novel,
+            bar_skip=cfg.task == "binary",
+        )
         if best is None or not best[0] > 1e-12:
             return
         _, rule, m = best
@@ -300,6 +420,7 @@ def _grow_lean(cfg, ctx, y, depth, kmax, alpha, hb, store):
             r += 1
         del Ut, g, h, best, m, v, Q
         yield rule
+
 
 def _swap(cfg, ctx, y, rules, depth, alpha, hb=None):
     """Exchange rules at fixed size while the exact penalised objective decreases."""
@@ -338,13 +459,63 @@ def _swap(cfg, ctx, y, rules, depth, alpha, hb=None):
             Z = _gs_basis(Qm)
             if hb is not None:
                 Ut = _ut_tri(Qm, hm, pm)
-                best = _search_hb(Phi, Phi2, Phi32, cov1, var_of, gm, hm, Ut, Z, _dispersion(cfg, gm), alpha, depth, min_cov, max_cov, set(rules), hb, bar_skip=cfg.task == 'binary')
+                best = _search_hb(
+                    Phi,
+                    Phi2,
+                    Phi32,
+                    cov1,
+                    var_of,
+                    gm,
+                    hm,
+                    Ut,
+                    Z,
+                    _dispersion(cfg, gm),
+                    alpha,
+                    depth,
+                    min_cov,
+                    max_cov,
+                    set(rules),
+                    hb,
+                    bar_skip=cfg.task == "binary",
+                )
             elif hz is not None:
                 hz.memo, hz.UT, hz.kt = ({}, None, 0)
-                best = _search_hinc(Phi, Phi2, cov1, var_of, gm, _ut(Qm, hm, pm), Z, _dispersion(cfg, gm), alpha, depth, min_cov, max_cov, set(rules), hz)
+                best = _search_hinc(
+                    Phi,
+                    Phi2,
+                    cov1,
+                    var_of,
+                    gm,
+                    _ut(Qm, hm, pm),
+                    Z,
+                    _dispersion(cfg, gm),
+                    alpha,
+                    depth,
+                    min_cov,
+                    max_cov,
+                    set(rules),
+                    hz,
+                )
             else:
                 Ut = _ut(Qm, hm, pm)
-                best = _search(Phi, Phi2, Phi32, cov1, var_of, gm, hm, Ut, Z, _dispersion(cfg, gm), alpha, depth, min_cov, max_cov, set(rules), bar_skip=cfg.task == 'binary')
+                best = _search(
+                    Phi,
+                    Phi2,
+                    Phi32,
+                    cov1,
+                    var_of,
+                    gm,
+                    hm,
+                    Ut,
+                    Z,
+                    _dispersion(cfg, gm),
+                    alpha,
+                    depth,
+                    min_cov,
+                    max_cov,
+                    set(rules),
+                    bar_skip=cfg.task == "binary",
+                )
             if best is None or not best[0] > 1e-12:
                 continue
             _, rule, m = best

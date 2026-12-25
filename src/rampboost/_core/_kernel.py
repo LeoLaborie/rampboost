@@ -1,10 +1,13 @@
+import math
+
+import numpy as np
 from scipy.linalg import solve_triangular
 from scipy.linalg.lapack import dpotri
 from scipy.optimize import minimize
-import math
-import numpy as np
+
 from ._config import GP_DROP, GP_FEAT, GP_NMAX, GP_PRIOR_SD, GP_RES
 from ._linalg import _chol_inv
+
 
 def _gp_stats(X):
     """Mean, scale and usable columns of the kernel inputs."""
@@ -21,6 +24,7 @@ def _gp_stats(X):
                 m[j], s[j], ok[j] = (float(xo.mean()), sj, True)
     return (m, s, ok)
 
+
 def _gp_inputs(X, st):
     """Standardised usable variables; a missing value takes the mean (0)."""
     m, s, ok = st
@@ -28,17 +32,19 @@ def _gp_inputs(X, st):
     Z[np.isnan(Z)] = 0.0
     return np.clip(Z, -1000000.0, 1000000.0)
 
+
 def _gp_gram(A, B):
     """exp(-|a - b|^2 / 2) for the rows of A and B (scaled inputs)."""
     D = (A * A).sum(axis=1)[:, None] + (B * B).sum(axis=1)[None, :] - 2.0 * (A @ B.T)
     return np.exp(-0.5 * np.maximum(D, 0.0))
+
 
 def _gp_nlml(theta, Z, t, pm, potri=False):
     """Negative log posterior of theta = (log sf2, log w_1..d, log sn2) and gradient:
     t ~ N(0, sf2 * exp(-sum_j w_j dz_j^2 / 2) + sn2 * I), log w_j ~ N(pm, sd^2)."""
     n, d = Z.shape
     sf2 = math.exp(theta[0])
-    w = np.exp(theta[1:1 + d])
+    w = np.exp(theta[1 : 1 + d])
     sn2 = math.exp(theta[1 + d])
     Zw = Z * np.sqrt(w)
     Kr = sf2 * _gp_gram(Zw, Zw)
@@ -47,11 +53,11 @@ def _gp_nlml(theta, Z, t, pm, potri=False):
     try:
         Lc = np.linalg.cholesky(K)
     except np.linalg.LinAlgError:
-        return (1e+25, np.zeros_like(theta))
+        return (1e25, np.zeros_like(theta))
     if potri:
         Ki, info = dpotri(Lc, lower=1)
         if info != 0:
-            return (1e+25, np.zeros_like(theta))
+            return (1e25, np.zeros_like(theta))
         Ki = np.tril(Ki)
         Ki += np.tril(Ki, -1).T
     else:
@@ -62,14 +68,17 @@ def _gp_nlml(theta, Z, t, pm, potri=False):
     arow = A.sum(axis=1)
     g = np.empty_like(theta)
     g[0] = 0.5 * float(arow.sum())
-    g[1:1 + d] = -0.5 * w * ((Z * Z * arow[:, None]).sum(axis=0) - np.einsum('ij,ij->j', Z, A @ Z))
+    g[1 : 1 + d] = (
+        -0.5 * w * ((Z * Z * arow[:, None]).sum(axis=0) - np.einsum("ij,ij->j", Z, A @ Z))
+    )
     g[1 + d] = 0.5 * sn2 * (float(np.trace(Ki)) - float(a @ a))
-    r = (theta[1:1 + d] - pm) / GP_PRIOR_SD
+    r = (theta[1 : 1 + d] - pm) / GP_PRIOR_SD
     f += 0.5 * float(r @ r)
-    g[1:1 + d] += r / GP_PRIOR_SD
+    g[1 : 1 + d] += r / GP_PRIOR_SD
     if not (np.isfinite(f) and np.all(np.isfinite(g))):
-        return (1e+25, np.zeros_like(theta))
+        return (1e25, np.zeros_like(theta))
     return (f, g)
+
 
 def _gp_block(A, u):
     """Features of the prototype u at the rows A: the kernel k(a, u) and its
@@ -77,6 +86,7 @@ def _gp_block(A, u):
     D = A - u[None, :]
     k = np.exp(-0.5 * (D * D).sum(axis=1))
     return np.column_stack([k, D * k[:, None]])
+
 
 def _gp_cross(u, V):
     """Inner products, in the function space of the kernel, of the features of u
@@ -90,6 +100,7 @@ def _gp_cross(u, V):
     G[:, 1:, 0] = -D * k[:, None]
     G[:, 1:, 1:] = (np.eye(d)[None, :, :] - D[:, :, None] * D[:, None, :]) * k[:, None, None]
     return G.transpose(1, 0, 2).reshape(1 + d, m * (1 + d))
+
 
 def _gp_select(Zw, m_max, tol):
     """Block pivoted Cholesky: next prototype = row least explained by the features
@@ -133,6 +144,7 @@ def _gp_select(Zw, m_max, tol):
         idx.append(i)
     return (idx, Cc, Lf)
 
+
 def _gp_fit(X, y, st, m_max, theta0, iters, seed, prior):
     """Kernel member on (X, y): hyper-parameters at the posterior mode, prototypes,
     conclusions by the subset-of-regressors mean. None if it cannot be built."""
@@ -154,18 +166,26 @@ def _gp_fit(X, y, st, m_max, theta0, iters, seed, prior):
         sub = np.sort(perm[:GP_NMAX])
         Zh, th = (Z[sub], t[sub])
         if n > 4 * GP_NMAX:
-            sub = np.sort(perm[:4 * GP_NMAX])
+            sub = np.sort(perm[: 4 * GP_NMAX])
             Z, t = (Z[sub], t[sub])
     bounds = [(-7.0, 5.0)] + [(-12.0, 4.0)] * d + [(-9.0, 2.0)]
     theta = np.array(theta0, dtype=np.float64)
     if iters > 0:
         try:
-            res = minimize(_gp_nlml, theta, args=(Zh, th, pm, n > GP_NMAX), jac=True, method='L-BFGS-B', bounds=bounds, options={'maxiter': int(iters), 'maxfun': int(1.5 * iters) + 10})
+            res = minimize(
+                _gp_nlml,
+                theta,
+                args=(Zh, th, pm, n > GP_NMAX),
+                jac=True,
+                method="L-BFGS-B",
+                bounds=bounds,
+                options={"maxiter": int(iters), "maxfun": int(1.5 * iters) + 10},
+            )
             if np.all(np.isfinite(res.x)):
                 theta = np.array(res.x, dtype=np.float64)
         except Exception:
             pass
-    w = np.exp(theta[1:1 + d])
+    w = np.exp(theta[1 : 1 + d])
     span = Z.max(axis=0) - Z.min(axis=0)
     act = w * span * span >= GP_DROP
     if not act.any():
@@ -184,12 +204,22 @@ def _gp_fit(X, y, st, m_max, theta0, iters, seed, prior):
         return None
     if not np.all(np.isfinite(coef)):
         return None
-    return {'st': st, 'act': act, 'sw': sw, 'U': Zw[idx].copy(), 'coef': (sd * coef).reshape(len(idx), b), 'mu': mu, 'theta': theta, 'noise': ratio}
+    return {
+        "st": st,
+        "act": act,
+        "sw": sw,
+        "U": Zw[idx].copy(),
+        "coef": (sd * coef).reshape(len(idx), b),
+        "mu": mu,
+        "theta": theta,
+        "noise": ratio,
+    }
+
 
 def _gp_values(mem, X):
     """mean + sum of firing strength * linear conclusion over the prototype rules."""
-    Zw = _gp_inputs(X, mem['st'])[:, mem['act']] * mem['sw']
-    out = np.full(X.shape[0], mem['mu'])
-    for u, c in zip(mem['U'], mem['coef']):
+    Zw = _gp_inputs(X, mem["st"])[:, mem["act"]] * mem["sw"]
+    out = np.full(X.shape[0], mem["mu"])
+    for u, c in zip(mem["U"], mem["coef"]):
         out += _gp_block(Zw, u) @ c
     return out

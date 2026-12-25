@@ -1,6 +1,8 @@
 import numpy as np
+
 from ._config import MISSING, SHAPE
 from ._labels import _label_values
+
 
 def _lab_knots(lab):
     if lab[1] == SHAPE:
@@ -8,6 +10,7 @@ def _lab_knots(lab):
     if lab[1] == MISSING:
         return np.zeros(0)
     return np.array([lab[2], lab[3]], dtype=np.float64)
+
 
 def _lab_values(lab, x):
     """Membership of a ramp, missing or piecewise-linear (shape) label on raw values."""
@@ -18,8 +21,10 @@ def _lab_values(lab, x):
     out[miss] = lab[4]
     return out
 
+
 def _lab_missing(lab):
     return 1.0 if lab[1] == MISSING else float(lab[4])
+
 
 def _sum_labels(labs, ids, ws):
     """Weighted sum of labels of one variable, a piecewise-linear function: its knots,
@@ -34,8 +39,10 @@ def _sum_labels(labs, ids, ws):
         g_nan += w * _lab_missing(labs[l])
     return (xs, g, float(g_nan))
 
+
 def _flat(lo, hi):
     return not hi - lo > 1e-12 * max(1.0, abs(lo), abs(hi))
+
 
 def _compact(specs, rules, weights, bias):
     """Same function, fewer rules (module docstring); if g changes sign, its minimum
@@ -52,7 +59,7 @@ def _compact(specs, rules, weights, bias):
             ids.append(ids_of[key])
         rl.append((float(w), tuple(sorted(ids))))
     bias = float(bias)
-    for size in range(max((len(r[1]) for r in rl)), 1, -1):
+    for size in range(max(len(r[1]) for r in rl), 1, -1):
         pool = [r for r in rl if len(r[1]) == size]
         rest = [r for r in rl if len(r[1]) != size]
         done = []
@@ -60,7 +67,7 @@ def _compact(specs, rules, weights, bias):
             groups = {}
             for i, (_, ids) in enumerate(pool):
                 for p in range(size):
-                    key = (ids[:p] + ids[p + 1:], labs[ids[p]][0])
+                    key = (ids[:p] + ids[p + 1 :], labs[ids[p]][0])
                     groups.setdefault(key, []).append((i, ids[p]))
             best_key, best = (None, None)
             for key, mem in groups.items():
@@ -111,7 +118,13 @@ def _compact(specs, rules, weights, bias):
         return None
     used = sorted({l for _, ids in out for l in ids})
     remap = {l: i for i, l in enumerate(used)}
-    return ([labs[l] for l in used], [tuple((remap[l] for l in ids)) for _, ids in out], np.array([w for w, _ in out], dtype=np.float64), bias)
+    return (
+        [labs[l] for l in used],
+        [tuple(remap[l] for l in ids) for _, ids in out],
+        np.array([w for w, _ in out], dtype=np.float64),
+        bias,
+    )
+
 
 def _compact_values(X, labels, rules, weights, bias):
     cache = {}

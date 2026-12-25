@@ -1,10 +1,45 @@
 import numpy as np
-from ._conclusions import _centres, _dual_exact, _dual_fast, _dual_ridge_pen, _klr, _plr, _plr_b, _rank_stats, _slope_gram, _slope_gram_mm, _slope_inputs, _tsk_design, _tsk_exact, _tsk_pen, _z_stats
-from ._config import ALPHA_MULT, BIG_ROWS, CENTRES, FORM_WIN, KLR_TOL, PEN0, RAW, S4_PRIMAL, S4_SLOW, S4_SLOW_BIG, S4_TOL, SLOPE_FORMS, SLOPE_SE, SLOPE_TOL, SLOPE_WIN, TRANSFER_MAX_N
+
+from ._conclusions import (
+    _centres,
+    _dual_exact,
+    _dual_fast,
+    _dual_ridge_pen,
+    _klr,
+    _plr,
+    _plr_b,
+    _rank_stats,
+    _slope_gram,
+    _slope_gram_mm,
+    _slope_inputs,
+    _tsk_design,
+    _tsk_exact,
+    _tsk_pen,
+    _z_stats,
+)
+from ._config import (
+    ALPHA_MULT,
+    BIG_ROWS,
+    CENTRES,
+    FORM_WIN,
+    KLR_TOL,
+    PEN0,
+    RAW,
+    S4_PRIMAL,
+    S4_SLOW,
+    S4_SLOW_BIG,
+    S4_TOL,
+    SLOPE_FORMS,
+    SLOPE_SE,
+    SLOPE_TOL,
+    SLOPE_WIN,
+    TRANSFER_MAX_N,
+)
 from ._labels import _cond_data, _cond_design, _cond_mu, _rule_matrix
 from ._linalg import _ridge_chol, _ridge_solve, _s4_err
 from ._loss import _bias0, _f1_threshold, _loss, _refit
 from ._trackers import _Unsure
+
 
 class _SlopeSelector:
     """Chooses the form and the penalty of the linear conclusions."""
@@ -35,12 +70,25 @@ class _SlopeSelector:
             if primal and loose and (am == 1.0):
                 a_w = np.concatenate([th_b, np.zeros(K * dd)])
             if not primal and am not in Bs:
-                Bs[am] = (1.0 / PEN0 + Mtr @ Mtr.T / (alpha * am), 1.0 / PEN0 + Mva @ Mtr.T / (alpha * am))
+                Bs[am] = (
+                    1.0 / PEN0 + Mtr @ Mtr.T / (alpha * am),
+                    1.0 / PEN0 + Mva @ Mtr.T / (alpha * am),
+                )
             for s_i in range(self.n_s - 1, s_lo - 1, -1):
                 lam = self.model.cfg.slope_grid[s_i] * n_tr * self.h0
                 pen_s = _tsk_pen(K, dd, alpha * am, lam) if primal else None
                 if primal and loose:
-                    a_w, res[s_i], ers[s_i], Gw = _plr_b(Qtr, self.y[tr], pen_s, a_w, Gw, Qva, self.y[va], S4_TOL if self.n >= BIG_ROWS else KLR_TOL, S4_SLOW_BIG if self.n >= BIG_ROWS else S4_SLOW)
+                    a_w, res[s_i], ers[s_i], Gw = _plr_b(
+                        Qtr,
+                        self.y[tr],
+                        pen_s,
+                        a_w,
+                        Gw,
+                        Qva,
+                        self.y[va],
+                        S4_TOL if self.n >= BIG_ROWS else KLR_TOL,
+                        S4_SLOW_BIG if self.n >= BIG_ROWS else S4_SLOW,
+                    )
                     ers[s_i] = 0.0
                     continue
                 if primal:
@@ -52,7 +100,11 @@ class _SlopeSelector:
                 res[s_i] = (Bva + Sva / lam) @ a_w
             for s_i in range(self.n_s):
                 fv = res.get(s_i)
-                row.append(_loss(self.model.cfg, self.y[va], fv) if fv is not None and np.all(np.isfinite(fv)) else np.inf)
+                row.append(
+                    _loss(self.model.cfg, self.y[va], fv)
+                    if fv is not None and np.all(np.isfinite(fv))
+                    else np.inf
+                )
                 frow.append(fv)
                 erow.append(ers.get(s_i, 0.0))
         return (row, frow, erow)
@@ -61,7 +113,17 @@ class _SlopeSelector:
         for j_ in sorted(self.appr[key]) if self.reg_fast else ():
             row = self.per_fold[key][j_]
             cols = [j for j in range(1, len(row)) if np.isfinite(row[j])]
-            res = (_dual_exact if self.fidx[j_] in self.dual_folds[key] else _tsk_exact)(self.model.cfg, self.X, self.y, self.folds[self.fidx[j_]], self.tsk_designs[self.fidx[j_]], key, cols, self.alpha_ratio, self.h0)
+            res = (_dual_exact if self.fidx[j_] in self.dual_folds[key] else _tsk_exact)(
+                self.model.cfg,
+                self.X,
+                self.y,
+                self.folds[self.fidx[j_]],
+                self.tsk_designs[self.fidx[j_]],
+                key,
+                cols,
+                self.alpha_ratio,
+                self.h0,
+            )
             for j in cols:
                 row[j], self.fstore[key][j_][j] = res[j]
             self.per_err[key][j_] = [0.0] * len(row)
@@ -86,15 +148,22 @@ class _SlopeSelector:
             if np.isfinite(tot[c_]) and okA[c_] and (wins >= SLOPE_WIN) and (tot[c_] < best_t):
                 best_c, best_t = (c_, float(tot[c_]))
         if best_c > 0:
-            cand = [c_ for c_ in range(1, Lf.shape[1]) if okA[c_] and c_ != best_c and (np.mean(Lf[:, c_] < Lf[:, 0]) >= SLOPE_WIN)]
-            if sure and any((abs(tot[c_] - best_t) <= et[c_] + et[best_c] for c_ in cand)):
+            cand = [
+                c_
+                for c_ in range(1, Lf.shape[1])
+                if okA[c_] and c_ != best_c and (np.mean(Lf[:, c_] < Lf[:, 0]) >= SLOPE_WIN)
+            ]
+            if sure and any(abs(tot[c_] - best_t) <= et[c_] + et[best_c] for c_ in cand):
                 raise _Unsure
             a_i, s_i = divmod(best_c - 1, self.n_s)
             for s2 in range(self.n_s - 1, s_i, -1):
                 c_ = 1 + a_i * self.n_s + s2
                 wins = float(np.mean(Lf[:, c_] < Lf[:, 0]))
                 if np.isfinite(tot[c_]) and okA[c_] and (wins >= SLOPE_WIN):
-                    if sure and abs(tot[c_] - best_t * (1.0 + SLOPE_SE)) <= et[c_] + 2.0 * et[best_c]:
+                    if (
+                        sure
+                        and abs(tot[c_] - best_t * (1.0 + SLOPE_SE)) <= et[c_] + 2.0 * et[best_c]
+                    ):
                         raise _Unsure
                     if tot[c_] <= best_t * (1.0 + SLOPE_SE):
                         best_c = c_
@@ -124,7 +193,11 @@ class _SlopeSelector:
             lf, ef = (L_f[:, c_f], E_f[:, c_f])
             if ref is not None:
                 m_ = ef + er
-                if sure and np.any(np.abs(lf - ref) <= m_) and (np.mean(lf < ref - m_) < FORM_WIN <= np.mean(lf <= ref + m_)):
+                if (
+                    sure
+                    and np.any(np.abs(lf - ref) <= m_)
+                    and (np.mean(lf < ref - m_) < FORM_WIN <= np.mean(lf <= ref + m_))
+                ):
                     raise _Unsure
                 if float(np.mean(lf < ref)) < FORM_WIN:
                     continue
@@ -141,12 +214,18 @@ class _SlopeSelector:
             for f in list(self.picks):
                 self.exact(f)
                 b_, _ = self.pick_of(np.array(self.per_fold[f]))
-                self.picks[f] = (b_, np.array(self.per_fold[f]), np.zeros(np.shape(self.per_fold[f])))
+                self.picks[f] = (
+                    b_,
+                    np.array(self.per_fold[f]),
+                    np.zeros(np.shape(self.per_fold[f])),
+                )
             for f in [f for f in self.picks if self.picks[f][0] == 0]:
                 del self.picks[f]
             return self.pick_among(cands, base)
 
-    def run(self, P, X, alpha_ratio, checks, extended, fold_ab, fold_rules, folds, h0, n, refine_iter, y):
+    def run(
+        self, P, X, alpha_ratio, checks, extended, fold_ab, fold_rules, folds, h0, n, refine_iter, y
+    ):
         self.X = X
         self.alpha_ratio = alpha_ratio
         self.folds = folds
@@ -161,21 +240,28 @@ class _SlopeSelector:
         self.fstore = {}
         ystore = []
         self.fidx = []
-        keep_designs = bool(extended and self.model.task == 'regression' and self.model.loo_allowed and (self.n <= TRANSFER_MAX_N))
+        keep_designs = bool(
+            extended
+            and self.model.task == "regression"
+            and self.model.loo_allowed
+            and (self.n <= TRANSFER_MAX_N)
+        )
         fold_M = {}
         self.tsk_designs = {}
         self.dual_folds = {}
         lazy = None
         slope_lo = 1.0
         self.model.extrap_ = None
-        if len(self.model.cfg.slope_grid) > 0 and (self.model.task == 'regression' or self.model.cfg.binary_slopes):
+        if len(self.model.cfg.slope_grid) > 0 and (
+            self.model.task == "regression" or self.model.cfg.binary_slopes
+        ):
             ci_ref = checks.index(refine_iter) if refine_iter in checks else 0
             self.n_s = len(self.model.cfg.slope_grid)
             keys = [(f, cen) for f in SLOPE_FORMS for cen in CENTRES]
             self.per_fold = {key: [] for key in keys}
             self.fstore = {key: [] for key in keys}
             self.dual_folds = {key: set() for key in keys}
-            n_rows = max(1, sum((1 for r_ in fold_rules if r_)))
+            n_rows = max(1, sum(1 for r_ in fold_rules if r_))
             lost_b = {key: np.zeros(self.n_s * len(ALPHA_MULT)) for key in keys}
             shut = {key: np.zeros(self.n_s * len(ALPHA_MULT)) for key in keys}
             bar_r = np.inf if keep_designs else n_rows * (1.0 - SLOPE_WIN) + 1e-09
@@ -189,12 +275,12 @@ class _SlopeSelector:
                 if refine_iter > 0 and fold_ab[fi] is not None:
                     lay, ab = fold_ab[fi]
                     a, b = ab[ci_ref]
-                    Xc, obs = _cond_data(self.X[tr], lay['var'])
-                    mu, fill = _cond_mu(Xc, obs, lay['kind'], a, b)
-                    Mtr = _cond_design(mu, lay['slot'])[0][:, 1:]
-                    Xv, ov = _cond_data(self.X[va], lay['var'])
-                    mv, _ = _cond_mu(Xv, ov, lay['kind'], a, b, fill=fill)
-                    Mva = _cond_design(mv, lay['slot'])[0][:, 1:]
+                    Xc, obs = _cond_data(self.X[tr], lay["var"])
+                    mu, fill = _cond_mu(Xc, obs, lay["kind"], a, b)
+                    Mtr = _cond_design(mu, lay["slot"])[0][:, 1:]
+                    Xv, ov = _cond_data(self.X[va], lay["var"])
+                    mv, _ = _cond_mu(Xv, ov, lay["kind"], a, b, fill=fill)
+                    Mva = _cond_design(mv, lay["slot"])[0][:, 1:]
                 else:
                     R = _rule_matrix(P, rules_f)
                     Mtr, Mva = (R[tr], R[va])
@@ -205,7 +291,7 @@ class _SlopeSelector:
                 if keep_designs:
                     fold_M[fi] = (Mtr, Mva, zs, rs)
                 l0 = None
-                if self.model.task == 'binary':
+                if self.model.task == "binary":
                     ystore.append(self.y[va])
                     k0 = K + 1
                     pen0 = np.full(k0, alpha)
@@ -253,10 +339,16 @@ class _SlopeSelector:
                                         frow.append(None)
                                         continue
                                     lam = lr * n_tr * self.h0
-                                    fv = _dual_fast(A0 + S / lam, self.y[tr], A0v + Sv / lam, PEN0) if fast else None
+                                    fv = (
+                                        _dual_fast(A0 + S / lam, self.y[tr], A0v + Sv / lam, PEN0)
+                                        if fast
+                                        else None
+                                    )
                                     rough = rough or fv is not None
                                     if fv is None:
-                                        fv = _dual_ridge_pen(A0 + S / lam, self.y[tr], A0v + Sv / lam, PEN0)
+                                        fv = _dual_ridge_pen(
+                                            A0 + S / lam, self.y[tr], A0v + Sv / lam, PEN0
+                                        )
                                     if fv is None or not np.all(np.isfinite(fv)):
                                         row = None
                                         break
@@ -264,7 +356,15 @@ class _SlopeSelector:
                                     frow.append(fv)
                                 if row is None:
                                     break
-                            if row is None or not (rough and any((r_ != np.inf and (not abs(r_ - l0) > _s4_err(r_, v_)) for r_, v_ in zip(row[1:], frow[1:])))):
+                            if row is None or not (
+                                rough
+                                and any(
+                                    (
+                                        r_ != np.inf and (not abs(r_ - l0) > _s4_err(r_, v_))
+                                        for r_, v_ in zip(row[1:], frow[1:])
+                                    )
+                                )
+                            ):
                                 break
                         if row is not None:
                             self.dual_folds[f, cen].add(fi)
@@ -298,7 +398,15 @@ class _SlopeSelector:
                                     fv = Qva @ th
                                     row.append(_loss(self.model.cfg, self.y[va], fv))
                                     frow.append(fv)
-                            if not (rough and any((r_ != np.inf and (not abs(r_ - l0) > _s4_err(r_, v_)) for r_, v_ in zip(row[1:], frow[1:])))):
+                            if not (
+                                rough
+                                and any(
+                                    (
+                                        r_ != np.inf and (not abs(r_ - l0) > _s4_err(r_, v_))
+                                        for r_, v_ in zip(row[1:], frow[1:])
+                                    )
+                                )
+                            ):
                                 break
                         if rough:
                             self.appr[f, cen].add(len(self.per_fold[f, cen]))
@@ -311,7 +419,15 @@ class _SlopeSelector:
             self.nc_ = self.n_s * len(ALPHA_MULT)
             if self.reg_fast:
                 for key in keys:
-                    self.per_err[key] = [[_s4_err(r_, self.fstore[key][j_][j]) if j_ in self.appr[key] and j > 0 and np.isfinite(r_) else 0.0 for j, r_ in enumerate(row)] for j_, row in enumerate(self.per_fold[key])]
+                    self.per_err[key] = [
+                        [
+                            _s4_err(r_, self.fstore[key][j_][j])
+                            if j_ in self.appr[key] and j > 0 and np.isfinite(r_)
+                            else 0.0
+                            for j, r_ in enumerate(row)
+                        ]
+                        for j_, row in enumerate(self.per_fold[key])
+                    ]
             gone = set()
             if self.bfold:
                 ref = None
@@ -319,7 +435,11 @@ class _SlopeSelector:
                     lost_r = 0.0
                     for j_, fd in enumerate(self.bfold):
                         open_ = (n_rows - lost_b[key]) / n_rows >= SLOPE_WIN
-                        s_lo = int(np.flatnonzero(open_.reshape(-1, self.n_s).any(axis=0))[0]) if open_.any() else None
+                        s_lo = (
+                            int(np.flatnonzero(open_.reshape(-1, self.n_s).any(axis=0))[0])
+                            if open_.any()
+                            else None
+                        )
                         self.s_los[j_, key] = s_lo
                         row, frow, erow = self.fit_form(fd, *key, s_lo, True)
                         if s_lo is not None:
@@ -338,33 +458,76 @@ class _SlopeSelector:
                     if key == keys[0] and keys[0] == (RAW, False):
                         c_b, _ = self.sure_pick(key)
                         if c_b > 0:
-                            ref = (np.array(self.per_fold[key])[:, c_b], np.array(self.per_err[key])[:, c_b])
+                            ref = (
+                                np.array(self.per_fold[key])[:, c_b],
+                                np.array(self.per_err[key])[:, c_b],
+                            )
             self.picks = {}
             for f in keys:
                 if not self.per_fold[f] or f in gone:
                     continue
                 best_c, tot = self.sure_pick(f)
                 if best_c > 0:
-                    self.picks[f] = (best_c, np.array(self.per_fold[f]), np.array(self.per_err[f]) if self.bfold or self.reg_fast else np.zeros(np.shape(self.per_fold[f])))
+                    self.picks[f] = (
+                        best_c,
+                        np.array(self.per_fold[f]),
+                        np.array(self.per_err[f])
+                        if self.bfold or self.reg_fast
+                        else np.zeros(np.shape(self.per_fold[f])),
+                    )
             chosen = self.sure_among(keys, (RAW, False))
             if chosen is not None:
-                if self.model.task == 'binary' and self.model.weak_ and self.bfold:
+                if self.model.task == "binary" and self.model.weak_ and self.bfold:
                     self.exact(chosen)
                 c_f = self.picks[chosen][0]
                 a_i, s_i = divmod(c_f - 1, self.n_s)
                 slope_ratio = float(self.model.cfg.slope_grid[s_i])
                 alpha_mult = float(ALPHA_MULT[a_i])
                 slope_form = chosen
-                if self.model.task == 'binary' and self.model.weak_ and self.fstore.get(chosen):
+                if self.model.task == "binary" and self.model.weak_ and self.fstore.get(chosen):
                     fo = np.concatenate([fr[c_f] for fr in self.fstore[chosen]])
                     self.model.threshold_ = _f1_threshold(np.concatenate(ystore), fo)
         if keep_designs and slope_ratio is not None and (len(fold_M) == len(self.folds)):
             a_i = int(ALPHA_MULT.index(alpha_mult)) if alpha_mult in ALPHA_MULT else 0
             self.n_s = len(self.model.cfg.slope_grid)
-            tot1 = self.picks[slope_form][1][:, 1 + a_i * self.n_s:1 + (a_i + 1) * self.n_s].sum(axis=0)
-            slope_lo = self.model._slope_curve(self.X, self.y, self.folds, fold_M, slope_form, tot1, self.alpha_ratio * alpha_mult, self.h0)
+            tot1 = self.picks[slope_form][1][:, 1 + a_i * self.n_s : 1 + (a_i + 1) * self.n_s].sum(
+                axis=0
+            )
+            slope_lo = self.model._slope_curve(
+                self.X,
+                self.y,
+                self.folds,
+                fold_M,
+                slope_form,
+                tot1,
+                self.alpha_ratio * alpha_mult,
+                self.h0,
+            )
             i_t = int(np.argmin(tot1))
-            if self.dual_folds.get(slope_form) and 0 < i_t < self.n_s - 1 and np.all(np.isfinite(tot1)) and np.all(np.isfinite(self.model.tots_)):
-                lazy = (slope_form, a_i, self.picks[slope_form][1], [1 + a_i * self.n_s + j for j in (i_t - 1, i_t, i_t + 1)])
+            if (
+                self.dual_folds.get(slope_form)
+                and 0 < i_t < self.n_s - 1
+                and np.all(np.isfinite(tot1))
+                and np.all(np.isfinite(self.model.tots_))
+            ):
+                lazy = (
+                    slope_form,
+                    a_i,
+                    self.picks[slope_form][1],
+                    [1 + a_i * self.n_s + j for j in (i_t - 1, i_t, i_t + 1)],
+                )
         fold_M = {}
-        return (alpha_mult, self.appr, self.dual_folds, self.fidx, self.fstore, keep_designs, lazy, self.picks, slope_form, slope_lo, slope_ratio, self.tsk_designs)
+        return (
+            alpha_mult,
+            self.appr,
+            self.dual_folds,
+            self.fidx,
+            self.fstore,
+            keep_designs,
+            lazy,
+            self.picks,
+            slope_form,
+            slope_lo,
+            slope_ratio,
+            self.tsk_designs,
+        )

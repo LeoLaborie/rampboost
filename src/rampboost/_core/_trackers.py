@@ -1,10 +1,30 @@
-from scipy.linalg import solve_triangular
-from scipy.linalg.lapack import dpotrf
-from scipy.linalg.lapack import dpotrs
 import math
+
 import numpy as np
-from ._config import EXP_RESET, EXP_STEP, FAST_SAFE, FAST_SLOW, FAST_TOL, LEAN_CAP, LEAN_TMP, LOOSE_TOL, LS_MIN, MAX_NEWTON, PATHS_SLOW, PATH_ITER, PATH_SLOW, PATH_TOL, PEN0, WEAK_K, WEAK_N
+from scipy.linalg import solve_triangular
+from scipy.linalg.lapack import dpotrf, dpotrs
+
+from ._config import (
+    EXP_RESET,
+    EXP_STEP,
+    FAST_SAFE,
+    FAST_SLOW,
+    FAST_TOL,
+    LEAN_CAP,
+    LEAN_TMP,
+    LOOSE_TOL,
+    LS_MIN,
+    MAX_NEWTON,
+    PATH_ITER,
+    PATH_SLOW,
+    PATH_TOL,
+    PATHS_SLOW,
+    PEN0,
+    WEAK_K,
+    WEAK_N,
+)
 from ._loss import _logloss_sum, _sig
+
 
 class _LogitPath:
     """Held-out logistic losses of the prefixes of a rule path, every ridge: chord steps,
@@ -13,8 +33,8 @@ class _LogitPath:
     def __init__(self, ytr, yva, alphas, kmax):
         n = ytr.size
         self.y, self.yv, self.k = (ytr, yva, 0)
-        self.Q = np.empty((n, kmax + 1), order='F')
-        self.Qv = np.empty((yva.size, kmax + 1), order='F')
+        self.Q = np.empty((n, kmax + 1), order="F")
+        self.Qv = np.empty((yva.size, kmax + 1), order="F")
         self.Q[:, 0] = 1.0
         self.Qv[:, 0] = 1.0
         p = float(np.clip(np.mean(ytr), 0.0001, 1.0 - 0.0001))
@@ -27,7 +47,7 @@ class _LogitPath:
         self.k = k
         self.Q[:, k] = ctr
         self.Qv[:, k] = cva
-        Q = self.Q[:, :k + 1]
+        Q = self.Q[:, : k + 1]
         y = self.y
         tol = PATH_TOL * (1.0 + y.size)
         out = np.empty(len(self.st))
@@ -88,8 +108,9 @@ class _LogitPath:
                 g = Q.T @ (p - y) + pen * theta
                 last, fresh = (dec, False)
             s[1], s[2], s[3], s[4] = (theta, F, L, w)
-            out[ai] = _logloss_sum(self.yv, self.Qv[:, :k + 1] @ theta)
+            out[ai] = _logloss_sum(self.yv, self.Qv[:, : k + 1] @ theta)
         return out
+
 
 class _LogitPaths:
     """_LogitPath for all folds and ridges of a configuration: chord steps on bordered
@@ -111,12 +132,12 @@ class _LogitPaths:
         b0 = np.zeros(F)
         self.base = np.zeros(F)
         for f, (tr, va) in enumerate(folds):
-            self.Q[f, :len(tr), 0] = 1.0
-            self.QT[f, 0, :len(tr)] = 1.0
-            self.Qv[f, :len(va), 0] = 1.0
-            self.Y[f, :len(tr)] = y[tr]
-            self.Yv[f, :len(va)] = y[va]
-            self.Rv[f, :len(va)] = 1.0
+            self.Q[f, : len(tr), 0] = 1.0
+            self.QT[f, 0, : len(tr)] = 1.0
+            self.Qv[f, : len(va), 0] = 1.0
+            self.Y[f, : len(tr)] = y[tr]
+            self.Yv[f, : len(va)] = y[va]
+            self.Rv[f, : len(va)] = 1.0
             p = float(np.clip(np.mean(y[tr]), 0.0001, 1.0 - 0.0001))
             b0[f] = math.log(p / (1.0 - p))
             self.base[f] = _logloss_sum(y[va], np.full(len(va), b0[f]))
@@ -124,7 +145,7 @@ class _LogitPaths:
         self.theta = np.zeros((F, A, kmax + 1))
         self.theta[:, :, 0] = b0[:, None]
         self.Fx = np.matmul(self.theta[:, :, :1], self.QT[:, :1, :])
-        with np.errstate(over='ignore'):
+        with np.errstate(over="ignore"):
             self.Ex = np.exp(-self.Fx)
         self.P = 1.0 / (1.0 + self.Ex)
         self.nexp = np.zeros((F, A), dtype=int)
@@ -141,10 +162,12 @@ class _LogitPaths:
         E = np.empty_like(Fn)
         if small.any():
             d = D[small]
-            E[small] = self.Ex[fi[small], ai[small]] * (1.0 + d * (1.0 + d * (0.5 + d * (1.0 / 6.0 + d * (1.0 / 24.0 + d * (1.0 / 120.0))))))
+            E[small] = self.Ex[fi[small], ai[small]] * (
+                1.0 + d * (1.0 + d * (0.5 + d * (1.0 / 6.0 + d * (1.0 / 24.0 + d * (1.0 / 120.0)))))
+            )
         big = ~small
         if big.any():
-            with np.errstate(over='ignore'):
+            with np.errstate(over="ignore"):
                 E[big] = np.exp(-Fn[big])
         self.nexp[fi, ai] = np.where(small, self.nexp[fi, ai] + 1, 0)
         self.Ex[fi, ai] = E
@@ -159,16 +182,16 @@ class _LogitPaths:
         self.Q[:, :, k] = ctr
         self.QT[:, k, :] = ctr
         self.Qv[:, :, k] = cva
-        Qk, QkT = (self.Q[:, :, :k + 1], self.QT[:, :k + 1, :])
+        Qk, QkT = (self.Q[:, :, : k + 1], self.QT[:, : k + 1, :])
         pen = np.empty((F, A, k + 1))
         pen[:, :, 0] = PEN0
         pen[:, :, 1:] = self.alpha[:, :, None]
-        th, Hi, P = (self.theta[:, :, :k + 1], self.Hi, self.P)
+        th, Hi, P = (self.theta[:, :, : k + 1], self.Hi, self.P)
         wq = self.W * ctr[:, None, :]
         b = np.matmul(wq, self.Q[:, :, :k])
-        c = np.einsum('fan,fn->fa', wq, ctr) + self.alpha
+        c = np.einsum("fan,fn->fa", wq, ctr) + self.alpha
         Hb = np.matmul(Hi[:, :, :k, :k], b[..., None])[..., 0]
-        s = c - np.einsum('fak,fak->fa', b, Hb)
+        s = c - np.einsum("fak,fak->fa", b, Hb)
         good = self.ok & (s > 1e-12 * c)
         s = np.where(good, s, 1.0)
         Hi[:, :, :k, :k] += Hb[..., :, None] * Hb[..., None, :] * (good / s)[..., None, None]
@@ -176,7 +199,7 @@ class _LogitPaths:
         Hi[:, :, k, :k] = -Hb / s[..., None]
         Hi[:, :, k, k] = 1.0 / s
         self.ok = good
-        Hik = Hi[:, :, :k + 1, :k + 1]
+        Hik = Hi[:, :, : k + 1, : k + 1]
         G = np.matmul(P - self.Y[:, None, :], Qk) + pen * th
         active = np.repeat(np.asarray(alive, dtype=bool)[:, None], A, axis=1)
         if k > WEAK_K:
@@ -201,7 +224,7 @@ class _LogitPaths:
                 last[ni, na] = np.inf
                 prev_dec[ni, na] = np.inf
             step = np.matmul(Hik, G[..., None])[..., 0]
-            dec = np.einsum('fak,fak->fa', G, step)
+            dec = np.einsum("fak,fak->fa", G, step)
             up = active & (dec > prev_dec) & (t > LS_MIN)
             if up.any():
                 t[up] *= 0.5
@@ -228,11 +251,14 @@ class _LogitPaths:
             Fn = np.matmul(th, QkT)
             self._move(gi, ga, Fn[gi, ga])
             G = np.matmul(P - self.Y[:, None, :], Qk) + pen * th
-        Fv = np.matmul(th, self.Qv[:, :, :k + 1].transpose(0, 2, 1))
-        out = np.sum((np.logaddexp(0.0, Fv) - self.Yv[:, None, :] * Fv) * self.Rv[:, None, :], axis=2)
+        Fv = np.matmul(th, self.Qv[:, :, : k + 1].transpose(0, 2, 1))
+        out = np.sum(
+            (np.logaddexp(0.0, Fv) - self.Yv[:, None, :] * Fv) * self.Rv[:, None, :], axis=2
+        )
         if k > WEAK_K:
             out[:, :WEAK_N] = np.inf
         return out
+
 
 class _RegPath:
     """Held-out squared error of every ridge value along a growing regression fold path
@@ -266,14 +292,15 @@ class _RegPath:
         self.Qv[k] = qv
         Li = self.Li[:, :k, :k]
         l = Li @ a
-        d = np.sqrt(np.maximum(qq + self.al - np.einsum('ak,ak->a', l, l), PEN0 * (qq + self.al)))
-        self.z[:, k] = (c - np.einsum('ak,ak->a', l, self.z[:, :k])) / d
+        d = np.sqrt(np.maximum(qq + self.al - np.einsum("ak,ak->a", l, l), PEN0 * (qq + self.al)))
+        self.z[:, k] = (c - np.einsum("ak,ak->a", l, self.z[:, :k])) / d
         self.Li[:, k, :k] = -(l[:, None, :] @ Li)[:, 0, :] / d[:, None]
         self.Li[:, k, k] = 1.0 / d
         self.k = k = k + 1
         th = (self.z[:, None, :k] @ self.Li[:, :k, :k])[:, 0, :]
         r = self.yva[None, :] - th.astype(np.float32) @ self.Qv[:k]
-        return np.einsum('av,av->a', r, r)
+        return np.einsum("av,av->a", r, r)
+
 
 class _Unsure(Exception):
     """Bounds too wide (mask: open cells)."""
@@ -281,6 +308,7 @@ class _Unsure(Exception):
     def __init__(self, mask=None):
         super().__init__()
         self.mask = mask
+
 
 class _FastPaths(_LogitPaths):
     """_LogitPaths on active problems to FAST_TOL; loss error bound FAST_SAFE
@@ -304,7 +332,7 @@ class _FastPaths(_LogitPaths):
         for f, row in enumerate(mask.tolist()):
             if any(row):
                 groups.setdefault(tuple(row), []).append(f)
-        with np.errstate(over='ignore'):
+        with np.errstate(over="ignore"):
             for row, fs in groups.items():
                 if all(row):
                     r = slice(None)
@@ -353,17 +381,17 @@ class _FastPaths(_LogitPaths):
         k = self.k + 1
         self.k = k
         self._put(k, ctr, cva)
-        Qk, QkT = (self.Q[:, :, :k + 1], None)
+        Qk, QkT = (self.Q[:, :, : k + 1], None)
         pen = np.empty((F, A, k + 1))
         pen[:, :, 0] = PEN0
         pen[:, :, 1:] = self.alpha[:, :, None]
-        th, Hi, P = (self.theta[:, :, :k + 1], self.Hi, self.P)
+        th, Hi, P = (self.theta[:, :, : k + 1], self.Hi, self.P)
         tolp = np.repeat(self.tol_l[:, None], A, axis=1)
         wq = self.W * ctr[:, None, :]
         b = np.matmul(wq, self.Q[:, :, :k])
-        c = np.einsum('fan,fn->fa', wq, ctr) + self.alpha
+        c = np.einsum("fan,fn->fa", wq, ctr) + self.alpha
         Hb = np.matmul(Hi[:, :, :k, :k], b[..., None])[..., 0]
-        s = c - np.einsum('fak,fak->fa', b, Hb)
+        s = c - np.einsum("fak,fak->fa", b, Hb)
         good = self.ok & (s > 1e-12 * c)
         s = np.where(good, s, 1.0)
         Hi[:, :, :k, :k] += Hb[..., :, None] * Hb[..., None, :] * (good / s)[..., None, None]
@@ -371,17 +399,20 @@ class _FastPaths(_LogitPaths):
         Hi[:, :, k, :k] = -Hb / s[..., None]
         Hi[:, :, k, k] = 1.0 / s
         self.ok = good
-        Hik = Hi[:, :, :k + 1, :k + 1]
+        Hik = Hi[:, :, : k + 1, : k + 1]
         active = np.repeat(np.asarray(alive, dtype=bool)[:, None], A, axis=1)
         if k > WEAK_K:
             active[:, :WEAK_N] = False
         G = np.zeros((F, A, k + 1))
         live = np.flatnonzero(alive)
-        Q32k = self.Q32[:, :, :k + 1]
+        Q32k = self.Q32[:, :, : k + 1]
         if live.size == F:
             G = np.matmul((P - self.Y[:, None, :]).astype(np.float32), Q32k) + pen * th
         else:
-            G[live] = np.matmul((P[live] - self.Y[live, None, :]).astype(np.float32), Q32k[live]) + pen[live] * th[live]
+            G[live] = (
+                np.matmul((P[live] - self.Y[live, None, :]).astype(np.float32), Q32k[live])
+                + pen[live] * th[live]
+            )
         last = np.full((F, A), np.inf)
         prev = th.copy()
         prev_dec = np.full((F, A), np.inf)
@@ -400,7 +431,7 @@ class _FastPaths(_LogitPaths):
                 last[ni, na] = np.inf
                 prev_dec[ni, na] = np.inf
             step = np.matmul(Hik, G[..., None])[..., 0]
-            dec = np.einsum('fak,fak->fa', G, step)
+            dec = np.einsum("fak,fak->fa", G, step)
             up = active & (dec > prev_dec) & (t > LS_MIN)
             if up.any():
                 t[up] *= 0.5
@@ -426,14 +457,18 @@ class _FastPaths(_LogitPaths):
             self._upd(active, th, Qk, QkT, pen, G)
         else:
             self.bad = True
-        Qvk = self.Qv[:, :, :k + 1]
+        Qvk = self.Qv[:, :, : k + 1]
         Fv = np.matmul(th, Qvk.transpose(0, 2, 1))
-        lv = np.sum((np.logaddexp(0.0, Fv) - self.Yv[:, None, :] * Fv) * self.Rv[:, None, :], axis=2)
+        lv = np.sum(
+            (np.logaddexp(0.0, Fv) - self.Yv[:, None, :] * Fv) * self.Rv[:, None, :], axis=2
+        )
         gv = np.matmul((_sig(Fv) - self.Yv[:, None, :]) * self.Rv[:, None, :], Qvk)
-        gh = np.einsum('fak,fak->fa', gv, np.matmul(Hik, gv[..., None])[..., 0])
+        gh = np.einsum("fak,fak->fa", gv, np.matmul(Hik, gv[..., None])[..., 0])
         if not (np.all(np.isfinite(lv)) and np.all(np.isfinite(gh))):
             self.bad = True
-        err = FAST_SAFE * np.sqrt(np.maximum(gh, 0.0)) * (np.sqrt(np.maximum(decf, 0.0)) + np.sqrt(self.tol)[:, None]) + 1e-12 * np.abs(lv)
+        err = FAST_SAFE * np.sqrt(np.maximum(gh, 0.0)) * (
+            np.sqrt(np.maximum(decf, 0.0)) + np.sqrt(self.tol)[:, None]
+        ) + 1e-12 * np.abs(lv)
         if k > WEAK_K:
             lv[:, :WEAK_N] = np.inf
             err[:, :WEAK_N] = 0.0
@@ -443,8 +478,8 @@ class _FastPaths(_LogitPaths):
     def refine(self, f, a, k):
         """Cell (f, a, k) by Newton to FAST_TOL: loss, error bound."""
         n, nv = (int(self.n_tr[f]), int(self.n_va[f]))
-        Q = self.Q[f, :n, :k + 1]
-        Qv = self.Qv[f, :nv, :k + 1]
+        Q = self.Q[f, :n, : k + 1]
+        Qv = self.Qv[f, :nv, : k + 1]
         y, yv = (self.Y[f, :n], self.Yv[f, :nv])
         pen = np.full(k + 1, float(self.alpha[f, a]))
         pen[0] = PEN0
@@ -482,15 +517,19 @@ class _FastPaths(_LogitPaths):
         lv = _logloss_sum(yv, Fv)
         gv = Qv.T @ (_sig(Fv) - yv)
         gh = float(gv @ (Hi @ gv))
-        err = FAST_SAFE * math.sqrt(max(gh, 0.0)) * (math.sqrt(max(dec, 0.0)) + math.sqrt(float(self.tol[f]))) + 1e-12 * abs(lv)
+        err = FAST_SAFE * math.sqrt(max(gh, 0.0)) * (
+            math.sqrt(max(dec, 0.0)) + math.sqrt(float(self.tol[f]))
+        ) + 1e-12 * abs(lv)
         if not (math.isfinite(lv) and math.isfinite(err)):
             return None
         return (lv, err)
 
+
 def _widen(A, c):
     B = np.zeros(A.shape[:2] + (c,), dtype=A.dtype)
-    B[:, :, :A.shape[2]] = A
+    B[:, :, : A.shape[2]] = A
     return B
+
 
 class _LeanPaths(_FastPaths):
     """_FastPaths, float64 columns written by the growers, allocated as they grow."""
@@ -512,11 +551,11 @@ class _LeanPaths(_FastPaths):
         b0 = np.zeros(F)
         self.base = np.zeros(F)
         for f, (tr, va) in enumerate(folds):
-            self.Q[f, :len(tr), 0] = 1.0
-            self.Qv[f, :len(va), 0] = 1.0
-            self.Y[f, :len(tr)] = y[tr]
-            self.Yv[f, :len(va)] = y[va]
-            self.Rv[f, :len(va)] = 1.0
+            self.Q[f, : len(tr), 0] = 1.0
+            self.Qv[f, : len(va), 0] = 1.0
+            self.Y[f, : len(tr)] = y[tr]
+            self.Yv[f, : len(va)] = y[va]
+            self.Rv[f, : len(va)] = 1.0
             p = float(np.clip(np.mean(y[tr]), 0.0001, 1.0 - 0.0001))
             b0[f] = math.log(p / (1.0 - p))
             self.base[f] = _logloss_sum(y[va], np.full(len(va), b0[f]))
@@ -548,6 +587,7 @@ class _LeanPaths(_FastPaths):
         def view(k):
             self.need(k)
             return self.Q[f, :n, :k]
+
         return view
 
     def _qt32(self, f, k1):
@@ -555,7 +595,7 @@ class _LeanPaths(_FastPaths):
 
     def _upd(self, mask, th, Qk, QkT, pen, G):
         k1 = th.shape[2]
-        with np.errstate(over='ignore'):
+        with np.errstate(over="ignore"):
             for f, row in enumerate(mask.tolist()):
                 if not any(row):
                     continue
@@ -573,10 +613,11 @@ class _LeanPaths(_FastPaths):
     def _hess(self, Qk, ni, na, w, pen, Hik, d):
         c = max(1, int(LEAN_TMP // (8 * Qk.shape[1] * Qk.shape[2])))
         for s in range(0, ni.size, c):
-            _FastPaths._hess(self, Qk, ni[s:s + c], na[s:s + c], w[s:s + c], pen, Hik, d)
+            _FastPaths._hess(self, Qk, ni[s : s + c], na[s : s + c], w[s : s + c], pen, Hik, d)
 
     def _put(self, k, ctr, cva):
         self.Qv[:, :, k] = cva
+
 
 def _copy_fold(src, dst, f):
     """Fold f of a _LogitPaths (or _FastPaths) taken from another one on the same folds
@@ -598,6 +639,7 @@ def _copy_fold(src, dst, f):
         for hd, hs in zip(dst.hist, src.hist):
             hd[f] = hs[f]
 
+
 def _sure_all_gt(x, ex, t, et):
     """np.all(x > t) for x, t known within ex, et."""
     d = x - t
@@ -607,6 +649,7 @@ def _sure_all_gt(x, ex, t, et):
     if np.all(d > m):
         return True
     raise _Unsure(~(d > m))
+
 
 def _sure_argmin(tot, et, pos):
     """pos is the first minimum (or ties exactly)."""
@@ -618,6 +661,7 @@ def _sure_argmin(tot, et, pos):
     if np.any(rival):
         rival[pos] = True
         raise _Unsure(rival)
+
 
 def _sure_select(loss, err, thr, ethr, coarse_rows):
     """select(loss <= thr) of _fit_core."""

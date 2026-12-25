@@ -1,5 +1,19 @@
 import numpy as np
-from ._config import COARSE, FINE, HIGH, LOW, MAX_COND, MIN_COV_ABS, MIN_MISSING, MISSING, P_COARSE, P_FINE, SPANS
+
+from ._config import (
+    COARSE,
+    FINE,
+    HIGH,
+    LOW,
+    MAX_COND,
+    MIN_COV_ABS,
+    MIN_MISSING,
+    MISSING,
+    P_COARSE,
+    P_FINE,
+    SPANS,
+)
+
 
 def _label_values(x, kind, a, b, fill):
     """Membership of one label on raw values x (NaN allowed)."""
@@ -11,6 +25,7 @@ def _label_values(x, kind, a, b, fill):
         r = 1.0 - r
     r[miss] = fill
     return r
+
 
 def _pairs(knots, spans):
     """Knot pairs (a, b) of the ramps: given spans plus the full range, or all pairs."""
@@ -28,6 +43,7 @@ def _pairs(knots, spans):
         if m >= 3:
             pairs.add((0, m - 1))
     return [(float(knots[i]), float(knots[k])) for i, k in sorted(pairs)]
+
 
 def _build_labels(X):
     """Ramp labels of both vocabularies and missing flags: specs, training memberships
@@ -74,11 +90,13 @@ def _build_labels(X):
     members = {v: np.flatnonzero(flags[:, v]) for v in (FINE, COARSE)}
     return (specs, np.column_stack(cols), members)
 
+
 def _context(cfg, P, var_of):
     """Arrays used by the search on the training rows of one vocabulary."""
     n = P.shape[0]
     min_cov = max(MIN_COV_ABS, cfg.min_cov_frac * n)
-    return (P, P ** 2, P.astype(np.float32), var_of, P.sum(axis=0), min_cov, n - min_cov)
+    return (P, P**2, P.astype(np.float32), var_of, P.sum(axis=0), min_cov, n - min_cov)
+
 
 class _RowsPhi:
     """Phi[rows] read from PT (labels x rows), by columns."""
@@ -98,11 +116,13 @@ class _RowsPhi:
         out = self.PT[np.ix_(np.asarray(l, dtype=np.intp), self.rows)]
         return out if self.tr else out.T
 
+
 def _rule_rows(PT, rule, rows):
     R = np.ones(len(rows))
     for l in rule:
         R *= PT[l, rows]
     return R
+
 
 def _rule_matrix(Phi, rules):
     R = np.ones((Phi.shape[0], len(rules)))
@@ -110,6 +130,7 @@ def _rule_matrix(Phi, rules):
         for l in rule:
             R[:, k] *= Phi[:, l]
     return R
+
 
 def _layout(rules, spec_of):
     """One entry per (rule, slot): variable, kind, endpoints, and slot -> condition map."""
@@ -129,12 +150,22 @@ def _layout(rules, spec_of):
             pos_of.append(s)
     C = len(var)
     slot[slot < 0] = C
-    return {'var': np.array(var, dtype=int), 'kind': np.array(kind, dtype=int), 'a': np.array(a, dtype=np.float64), 'b': np.array(b, dtype=np.float64), 'slot': slot, 'rule': np.array(rule_of, dtype=int), 'pos': np.array(pos_of, dtype=int)}
+    return {
+        "var": np.array(var, dtype=int),
+        "kind": np.array(kind, dtype=int),
+        "a": np.array(a, dtype=np.float64),
+        "b": np.array(b, dtype=np.float64),
+        "slot": slot,
+        "rule": np.array(rule_of, dtype=int),
+        "pos": np.array(pos_of, dtype=int),
+    }
+
 
 def _cond_data(X, var):
     Xc = X[:, var]
     obs = ~np.isnan(Xc)
     return (np.where(obs, Xc, 0.0), obs)
+
 
 def _cond_mu(Xc, obs, kind, a, b, fill=None, grad=False):
     """Memberships of untied conditions (n x C), their missing-value fill and, if
@@ -171,11 +202,13 @@ def _cond_mu(Xc, obs, kind, a, b, fill=None, grad=False):
         dB[:, miss] = 0.0
     return (mu, fill, dA, dB)
 
+
 def _cond_design(mu, slot):
     """Design [1, rule memberships] and the per-slot memberships (n x K x MAX_COND)."""
     n = mu.shape[0]
     M = np.column_stack([mu, np.ones(n)])[:, slot]
     return (np.column_stack([np.ones(n), M.prod(axis=2)]), M)
+
 
 class _Ctx(tuple):
     hb = None

@@ -1,7 +1,10 @@
 import math
+
 import numpy as np
+
 from ._config import BEAM, BEAM_CAP, CERT_DRIFT, NOVELTY_MIN
 from ._linalg import GEMM_TILE
+
 
 def _var_mask(beam, var_of):
     """(beam members x labels) mask of the labels on a variable a member already uses."""
@@ -11,15 +14,17 @@ def _var_mask(beam, var_of):
             VB[v, b] = True
     return np.take(VB, var_of, axis=0).T
 
+
 def _novel_many(Z, Mb):
     """_novel for every column of Mb."""
     n = Mb.shape[0]
-    sq = np.einsum('ij,ij->j', Mb, Mb)
+    sq = np.einsum("ij,ij->j", Mb, Mb)
     s = Mb.sum(axis=0)
     ssc = sq - s * s / n
     Zm = Z @ Mb
-    zz = np.einsum('ij,ij->j', Zm, Zm)
+    zz = np.einsum("ij,ij->j", Zm, Zm)
     return (ssc > 1e-12 * np.maximum(sq, 1e-300)) & (sq - zz > NOVELTY_MIN * ssc)
+
 
 def _novel(Z, m):
     """True if at least NOVELTY_MIN of the centred variation of m is outside span(Q)."""
@@ -32,30 +37,32 @@ def _novel(Z, m):
     z = Z @ m
     return sq - float(z @ z) > NOVELTY_MIN * ssc
 
+
 def _novel_rows(Z, R, Z32):
     """_novel for every row of R: float32 first under an error bound, float64 for
     the undecided rows."""
-    sq = np.einsum('ij,ij->i', R, R)
+    sq = np.einsum("ij,ij->i", R, R)
     sm = R.sum(axis=1)
     ssc = sq - sm * sm / R.shape[1]
     thr = NOVELTY_MIN * ssc
     e = 1.01 * (R.shape[1] + 2) * 2.0 ** (-24)
     eta = (2.0 * e * math.sqrt(Z.shape[0]) + Z.shape[0] * e * e + 1e-09) * sq
     z = (R.astype(np.float32) @ Z32.T).astype(np.float64)
-    dr = sq - np.einsum('ij,ij->i', z, z) - thr
+    dr = sq - np.einsum("ij,ij->i", z, z) - thr
     out = dr > eta
     und = np.flatnonzero((np.abs(dr) <= eta) | (sq < 1e-20))
     if und.size:
         z = R[und] @ Z.T
-        out[und] = sq[und] - np.einsum('ij,ij->i', z, z) > thr[und]
+        out[und] = sq[und] - np.einsum("ij,ij->i", z, z) > thr[und]
     return (ssc > 1e-12 * np.maximum(sq, 1e-300)) & out
+
 
 def _beam1(order, nf, var_of, Phi):
     """Level-1 beam of _search."""
     out, per = ([], {})
     pos, blk = (0, 64)
     while pos < nf and len(out) < BEAM:
-        seg = order[pos:min(pos + blk, nf)]
+        seg = order[pos : min(pos + blk, nf)]
         for l, j in zip(seg.tolist(), var_of[seg].tolist()):
             c = per.get(j, 0)
             if c < BEAM_CAP:
@@ -66,6 +73,7 @@ def _beam1(order, nf, var_of, Phi):
         pos += blk
         blk = 4 * blk
     return out
+
 
 def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
     """Next beam and best novel conjunction of a level; with vec (beam memberships and
@@ -79,7 +87,9 @@ def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
     bq_, lq_ = np.divmod(idx, L)
     keys = [q[0] for q in beam]
     jread, jbest = (0, -1)
-    for j, (s, b, l, v) in enumerate(zip(flat[idx].tolist(), bq_.tolist(), lq_.tolist(), var_of[lq_].tolist())):
+    for j, (s, b, l, v) in enumerate(
+        zip(flat[idx].tolist(), bq_.tolist(), lq_.tolist(), var_of[lq_].tolist())
+    ):
         jread = j + 1
         if not math.isfinite(s):
             break
@@ -120,7 +130,7 @@ def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
                 per[vs] = per.get(vs, 0) + 1
         if lvl_best is not None and len(new_beam) >= BEAM:
             break
-    if rest is None or float(L) ** (len(beam[0][0]) + 1) > 2.0 ** 62:
+    if rest is None or float(L) ** (len(beam[0][0]) + 1) > 2.0**62:
         if rest is not None:
             if track is not None:
                 track.extend((idx.size, -2))
@@ -130,7 +140,7 @@ def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
         return (new_beam, lvl_best)
     sel = idx[rest:]
     fin = np.isfinite(flat[sel])
-    sel = sel[:fin.size if fin.all() else int(fin.argmin())]
+    sel = sel[: fin.size if fin.all() else int(fin.argmin())]
     bs, ls = np.divmod(sel, L)
     T = np.sort(np.column_stack([np.array([beam[q][0] for q in range(len(beam))])[bs], ls]), axis=1)
     w = L ** np.arange(T.shape[1], dtype=np.int64)
@@ -145,7 +155,7 @@ def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
         Z32 = Z.astype(np.float32)
     p0, blk = (0, 16)
     while p0 < pos.size:
-        q = pos[p0:p0 + blk]
+        q = pos[p0 : p0 + blk]
         hit = np.flatnonzero(_novel_rows(Z, MT[bs[q]] * PT[ls[q]], Z32))
         if hit.size:
             u = int(q[hit[0]])
@@ -158,6 +168,7 @@ def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
         track.extend((idx.size if sel.size == idx.size - rest else rest + sel.size + 1, -1))
     return (new_beam, None)
 
+
 def _first_novel(order, nf, novel, score, Phi):
     """First label in score order set in the mask novel (None without a mask)."""
     if novel is None:
@@ -168,8 +179,10 @@ def _first_novel(order, nf, novel, score, Phi):
     l = int(order[hit[0]])
     return (float(score[l]), (l,), Phi[:, l])
 
+
 class _CertFail(Exception):
     pass
+
 
 def _exact_rows(bs, M, Ut, Phi32, nb):
     """Exact float32 projections of _search for the beam members bs."""
@@ -180,15 +193,22 @@ def _exact_rows(bs, M, Ut, Phi32, nb):
     tiles = set()
     for b in bs:
         tiles.update(range(b * k1 // T, ((b + 1) * k1 - 1) // T + 1))
-    rows = np.concatenate([np.arange(t * T, t * T + T) if t * T < last else np.arange(last, R) for t in sorted(tiles) if t * T < last or t * T == last])
+    rows = np.concatenate(
+        [
+            np.arange(t * T, t * T + T) if t * T < last else np.arange(last, R)
+            for t in sorted(tiles)
+            if t * T < last or t * T == last
+        ]
+    )
     U32 = (M.T[rows // k1] * Ut[rows % k1]).astype(np.float32)
     P = (U32 @ Phi32).astype(np.float64)
     at = {r: i for i, r in enumerate(rows.tolist())}
     out = {}
     for b in bs:
         Pb = np.ascontiguousarray(P[[at[r] for r in range(b * k1, (b + 1) * k1)]])
-        out[b] = np.einsum('bkl,bkl->bl', Pb[None], Pb[None])[0]
+        out[b] = np.einsum("bkl,bkl->bl", Pb[None], Pb[None])[0]
     return out
+
 
 class _CertProj:
     """Memoised float64 ||U'(m_b o phi_l)||^2 of beam members (h = 1: U' gains rows)."""
@@ -218,14 +238,14 @@ class _CertProj:
             self.drift = 0.0
             self.stats[3] += 1
         self.Uprev = Ut
-        self.lev = np.einsum('ki,ki->i', Ut, Ut).astype(np.float32)
+        self.lev = np.einsum("ki,ki->i", Ut, Ut).astype(np.float32)
 
     def proj1(self, Ut, Phi):
         self._check(Ut)
         r0, pv = self.p1
         if r0 < Ut.shape[0]:
             P = Ut[r0:] @ Phi
-            add = np.einsum('kl,kl->l', P, P)
+            add = np.einsum("kl,kl->l", P, P)
             pv = add if pv is None else pv + add
             self.p1 = (Ut.shape[0], pv)
         return pv
@@ -248,7 +268,7 @@ class _CertProj:
         if need:
             W = np.empty((tot, n), dtype=np.float32)
             for (b, r0, _), p in zip(need, cuts):
-                np.multiply(Ut[r0:k1], M[:, b], out=W[p:p + k1 - r0], casting='unsafe')
+                np.multiply(Ut[r0:k1], M[:, b], out=W[p : p + k1 - r0], casting="unsafe")
             Pm = (W @ self.Phi).astype(np.float64)
             del W
             sq = np.add.reduceat(Pm * Pm, cuts, axis=0)
@@ -259,6 +279,7 @@ class _CertProj:
         M2 = (M * M).astype(np.float32) * self.lev[:, None]
         return (out, (M2.T @ self.Phi2).astype(np.float64) * 1.001)
 
+
 def _nov_close(Z, m):
     """Novelty test of m within rounding of its threshold."""
     sq = float(m @ m)
@@ -266,7 +287,11 @@ def _nov_close(Z, m):
     ssc = sq - s * s / m.shape[0]
     tol = 1e-09 * max(sq, 1e-300)
     z = Z @ m
-    return abs(ssc - 1e-12 * max(sq, 1e-300)) <= tol or abs(sq - float(z @ z) - NOVELTY_MIN * ssc) <= tol
+    return (
+        abs(ssc - 1e-12 * max(sq, 1e-300)) <= tol
+        or abs(sq - float(z @ z) - NOVELTY_MIN * ssc) <= tol
+    )
+
 
 def _certify(idx, J, lo, hi, beam, L, Phi, var_of, Z, chosen, new_beam, lvl_best, last):
     """Bounds of the decisive conjunctions if _pick is certain, else doubtful members."""
@@ -283,9 +308,9 @@ def _certify(idx, J, lo, hi, beam, L, Phi, var_of, Z, chosen, new_beam, lvl_best
         t = tuple(sorted(keys[b] + (l,)))
         if t not in pos:
             pos[t] = (j, i)
-    if any((t not in pos for t in dec)):
+    if any(t not in pos for t in dec):
         return None
-    t0 = min((float(lo[pos[t][1]]) for t in dec))
+    t0 = min(float(lo[pos[t][1]]) for t in dec)
     sel = np.flatnonzero(hi >= t0)
     if sel.size >= idx.size:
         return None
@@ -308,7 +333,8 @@ def _certify(idx, J, lo, hi, beam, L, Phi, var_of, Z, chosen, new_beam, lvl_best
 
     def mem(*ts):
         for t in ts:
-            bad.update((i // L for i in groups[t][0]))
+            bad.update(i // L for i in groups[t][0])
+
     if lvl_best is not None:
         tb = lvl_best[1]
         jb = pos[tb][0]
@@ -333,7 +359,7 @@ def _certify(idx, J, lo, hi, beam, L, Phi, var_of, Z, chosen, new_beam, lvl_best
             if t in acc or hi_g[t] < tl:
                 continue
             same = [a for a in acc if vs[a] == vs[t]]
-            if sum((lo_g[a] > hi_g[t] for a in same)) < BEAM_CAP:
+            if sum(lo_g[a] > hi_g[t] for a in same) < BEAM_CAP:
                 mem(t, *same)
                 if len(same) < BEAM_CAP:
                     mem(acc[-1])
@@ -351,13 +377,16 @@ def _certify(idx, J, lo, hi, beam, L, Phi, var_of, Z, chosen, new_beam, lvl_best
         return bad
     return {t: (float(lo_g[t]), float(hi_g[t])) for t in dec}
 
+
 def _level1(Phi, Phi2, cov1, var_of, g, h, Ut, Z, alpha, min_cov, max_cov, chosen, novel, cert):
     """Level 1 of _search from memoised projections."""
     L = Phi.shape[1]
     num = (g @ Phi) ** 2
     pa = cert.proj1(Ut, Phi)
     hq = h @ Phi2
-    e = 1e-10 * hq + cert.drift * np.sqrt(hq) * (2.0 * np.sqrt(np.maximum(pa, 0.0)) + cert.drift * np.sqrt(hq))
+    e = 1e-10 * hq + cert.drift * np.sqrt(hq) * (
+        2.0 * np.sqrt(np.maximum(pa, 0.0)) + cert.drift * np.sqrt(hq)
+    )
     ok = (cov1 >= min_cov) & (cov1 <= max_cov)
     base = hq + alpha - pa
     score = np.where(ok, num / np.maximum(base, alpha), -np.inf)
@@ -378,7 +407,7 @@ def _level1(Phi, Phi2, cov1, var_of, g, h, Ut, Z, alpha, min_cov, max_cov, chose
     else:
         pos, blk = (0, 8)
         while jb is None and pos < nf:
-            seg = [int(l) for l in order[pos:min(pos + blk, nf)] if (int(l),) not in chosen]
+            seg = [int(l) for l in order[pos : min(pos + blk, nf)] if (int(l),) not in chosen]
             if seg:
                 hit = np.flatnonzero(_novel_many(Z, Phi[:, seg]))
                 if hit.size:
@@ -408,6 +437,7 @@ def _level1(Phi, Phi2, cov1, var_of, g, h, Ut, Z, alpha, min_cov, max_cov, chose
         return (best, beam, None, None)
     return (best, beam, float(lo[best[1][0]]), float(hi[best[1][0]]))
 
+
 class _IncProj:
     """||U'q||^2 of _search when U' only gains rows: labels (p1), beam members."""
 
@@ -425,7 +455,7 @@ class _IncProj:
         for b in range(nb):
             r0, pv = self.memo.get(beam[b][0], (0, None))
             if r0 < k1:
-                blocks.append(self.Ut[r0:k1].T * M[:, b:b + 1])
+                blocks.append(self.Ut[r0:k1].T * M[:, b : b + 1])
                 cuts.append(k1 - r0)
                 owners.append((b, pv))
             else:

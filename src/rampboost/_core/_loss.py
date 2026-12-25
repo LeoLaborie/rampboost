@@ -1,25 +1,31 @@
-from scipy.linalg import cho_solve
-from scipy.linalg import solve_triangular
 import math
+
 import numpy as np
+from scipy.linalg import cho_solve, solve_triangular
+
 from ._config import MAX_NEWTON, PATHS_SLOW
 from ._linalg import _solve1
+
 
 def _sigmoid(f):
     return 0.5 * (1.0 + np.tanh(0.5 * f))
 
+
 def _sig(f):
-    with np.errstate(over='ignore'):
+    with np.errstate(over="ignore"):
         return 1.0 / (1.0 + np.exp(-f))
+
 
 def _logloss_sum(y, f):
     return float(np.add.reduce(np.logaddexp(0.0, f) - y * f))
+
 
 def _f1(y, pred):
     tp = float(np.sum(pred & (y > 0.5)))
     fp = float(np.sum(pred & (y <= 0.5)))
     fn = float(np.sum(~pred & (y > 0.5)))
     return 2.0 * tp / max(2.0 * tp + fp + fn, 1.0)
+
 
 def _f1_threshold(y, f):
     """Logit threshold maximising the plug-in macro F1 (mean F1 of both classes) of
@@ -54,40 +60,46 @@ def _f1_threshold(y, f):
     tau = min(max(0.5 * (pe[j] + pe[j + 1]), 1e-06), 1.0 - 1e-06)
     return float((math.log(tau / (1.0 - tau)) - b) / a)
 
+
 def _bias0(cfg, y):
-    if cfg.task == 'regression':
+    if cfg.task == "regression":
         return float(np.mean(y))
     p = float(np.clip(np.mean(y), 0.0001, 1.0 - 0.0001))
     return float(np.log(p / (1.0 - p)))
 
+
 def _gh(cfg, y, F):
-    if cfg.task == 'regression':
+    if cfg.task == "regression":
         return (y - F, np.ones(len(y)))
     p = _sigmoid(F)
     return (y - p, np.maximum(p * (1.0 - p), 1e-12))
 
+
 def _dispersion(cfg, g):
     """Scale of the Newton gain under the null (chi-square units)."""
-    if cfg.task == 'regression':
+    if cfg.task == "regression":
         return float(np.mean(g * g))
     return 1.0
 
+
 def _loss(cfg, y, F):
-    if cfg.task == 'regression':
+    if cfg.task == "regression":
         return float(np.sum((y - F) ** 2))
     return _logloss_sum(y, F)
+
 
 def _objective(cfg, Q, y, pen, theta):
     """Penalised objective minimised by _refit."""
     F = Q @ theta
-    if cfg.task == 'regression':
+    if cfg.task == "regression":
         return float(np.sum((y - F) ** 2)) + float(np.dot(pen, theta * theta))
     return _logloss_sum(y, F) + 0.5 * float(np.dot(pen, theta * theta))
 
+
 def _refit(cfg, Q, y, pen, theta0, QT=None):
     """Ridge fit of all weights (intercept almost unpenalised). QT: Q' contiguous, if
-        at hand (same products and solves as np.linalg, fewer copies)."""
-    if cfg.task == 'regression':
+    at hand (same products and solves as np.linalg, fewer copies)."""
+    if cfg.task == "regression":
         return np.linalg.solve(Q.T @ Q + np.diag(pen), Q.T @ y)
     theta = np.array(theta0, dtype=np.float64)
     F = Q @ theta
@@ -122,6 +134,7 @@ def _refit(cfg, Q, y, pen, theta0, QT=None):
         if dec <= 1e-10 * (1.0 + abs(obj)):
             break
     return theta
+
 
 def _refit_lag(cfg, Q, y, pen, theta, Lc, hQ):
     """_refit by chord steps (Lc bordered)."""

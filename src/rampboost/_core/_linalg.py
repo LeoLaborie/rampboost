@@ -1,14 +1,12 @@
-from scipy.linalg import cho_factor
-from scipy.linalg import cho_solve
-from scipy.linalg import solve_triangular
-from scipy.linalg.blas import dtrsm
-from scipy.linalg.lapack import dgesv
-from scipy.linalg.lapack import dtrtrs
-from scipy.linalg.lapack import spotrf
-from scipy.linalg.lapack import spotrs
 import math
+
 import numpy as np
+from scipy.linalg import cho_factor, cho_solve, solve_triangular
+from scipy.linalg.blas import dtrsm
+from scipy.linalg.lapack import dgesv, dtrtrs, spotrf, spotrs
+
 from ._config import BIG_ROWS, DUAL_REFINE, S4_REL
+
 
 def _solve1(H, g):
     """np.linalg.solve(H, g) for a vector g, same bits (the same LAPACK dgesv, called
@@ -21,6 +19,7 @@ def _solve1(H, g):
             return None
     return x
 
+
 def _solve_lt(Lc, B):
     """np.linalg.solve(Lc, B) (B: k x n), same bits and C order (see _solve1)."""
     x, info = dgesv(Lc, B)[2:]
@@ -28,20 +27,25 @@ def _solve_lt(Lc, B):
         return np.linalg.solve(Lc, B)
     return np.ascontiguousarray(x)
 
+
 def _chol_ut(A, pen):
     try:
         return np.linalg.cholesky(A)
     except np.linalg.LinAlgError:
         return np.linalg.cholesky(A + np.eye(len(pen)) * (1e-08 * np.trace(A) + 1e-10))
 
+
 def _spm(X, CT):
     return (CT @ X.T).T
+
 
 def _spv(x, CT):
     return CT @ x
 
+
 def _smm(A, X):
     return A @ X
+
 
 def _ut(Q, h, pen, QT=None):
     """Return U' (k x n) with ||U'q||^2 = b'A^-1 b, b = Q'Hq, A = Q'HQ + diag(pen).
@@ -50,6 +54,7 @@ def _ut(Q, h, pen, QT=None):
     A = Q.T @ hQT.T + np.diag(pen)
     Lc = _chol_ut(A, pen)
     return _solve_lt(Lc, hQT)
+
 
 def _gs_add(E, r, m):
     """Gram-Schmidt step (twice) on the rows E[:r]; returns the new row count."""
@@ -61,6 +66,7 @@ def _gs_add(E, r, m):
         r += 1
     return r
 
+
 def _gs_basis(Q):
     """Orthonormal rows spanning the columns of Q."""
     E = np.empty((Q.shape[1], Q.shape[0]))
@@ -69,12 +75,14 @@ def _gs_basis(Q):
         r = _gs_add(E, r, Q[:, j])
     return E[:r]
 
+
 def _ridge_solve(G, c, pen):
     A = G + np.diag(pen)
     try:
         return np.linalg.solve(A, c)
     except np.linalg.LinAlgError:
         return np.linalg.lstsq(A, c, rcond=None)[0]
+
 
 def _ridge_chol(G, c, pen):
     A = G + np.diag(pen)
@@ -91,14 +99,17 @@ def _ridge_chol(G, c, pen):
     except (np.linalg.LinAlgError, ValueError):
         return None
 
+
 def _s4_err(r, fv):
     return S4_REL * (abs(r) + float(fv @ fv))
+
 
 def _sorted_t(C):
     """C' in csr with sorted indices (for _spm / _spv)."""
     CT = C.T.tocsr()
     CT.sort_indices()
     return CT
+
 
 def _gemm_tile():
     """Row tile T: aligned row tiles of A @ B keep the bits of the full product."""
@@ -109,12 +120,15 @@ def _gemm_tile():
             A = rng.standard_normal((R, n)).astype(np.float32)
             B = rng.random((n, L)).astype(np.float32)
             C = A @ B
-            rows = np.unique(np.r_[T:2 * T, (R // T - 1) * T:R])
+            rows = np.unique(np.r_[T : 2 * T, (R // T - 1) * T : R])
             ok = ok and np.array_equal(np.ascontiguousarray(A[rows]) @ B, C[rows])
         if ok:
             return T
     return None
+
+
 GEMM_TILE = _gemm_tile()
+
 
 def _ut_tri(Q, h, pen, keep=False, QT=None):
     """_ut by a triangular solve; (Lc, hQ) past BIG_ROWS (_search_hb)."""
@@ -139,8 +153,11 @@ def _ut_tri(Q, h, pen, keep=False, QT=None):
     else:
         Ut = solve_triangular(Lc, hQ.T, lower=True, check_finite=False)
     return (Ut, Lc, hQ) if keep else Ut
+
+
 TRSM_BLOCK = 256
 _TRSM_OK = {}
+
 
 def _chol_inv(Lc):
     """cho_solve((Lc, True), I), first solve by blocks (same bits, checked)."""
@@ -149,12 +166,14 @@ def _chol_inv(Lc):
     if n <= TRSM_BLOCK or ok is False:
         return cho_solve((Lc, True), np.eye(n))
     bs = TRSM_BLOCK
-    X = np.zeros((n, n), order='F')
+    X = np.zeros((n, n), order="F")
     for j0 in range(0, n, bs):
-        X[j0:, j0:j0 + bs] = dtrsm(1.0, Lc[j0:, j0:], np.eye(n - j0, min(bs, n - j0)), lower=1)
+        X[j0:, j0 : j0 + bs] = dtrsm(1.0, Lc[j0:, j0:], np.eye(n - j0, min(bs, n - j0)), lower=1)
     Ki = dtrsm(1.0, Lc, X, lower=1, trans_a=1, overwrite_b=1)
     if ok is None:
         ref = cho_solve((Lc, True), np.eye(n))
-        _TRSM_OK[n] = bool(np.array_equal(ref, Ki) and ref.flags.f_contiguous == Ki.flags.f_contiguous)
+        _TRSM_OK[n] = bool(
+            np.array_equal(ref, Ki) and ref.flags.f_contiguous == Ki.flags.f_contiguous
+        )
         return ref
     return Ki
