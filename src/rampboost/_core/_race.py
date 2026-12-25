@@ -37,7 +37,7 @@ from ._config import (
     SELECT_TOL,
 )
 from ._greedy import _new_rules
-from ._grow import _DepthFamily, _family_steps, _grow_lean, _PathState, _replay_steps
+from ._grow import _DepthFamily, _grow_lean, _replay_steps, _start_path
 from ._hat import _hat_design, _lean_context
 from ._labels import _rule_matrix, _rule_rows
 from ._paths import _lowest, _Paths
@@ -338,7 +338,7 @@ class _ClassificationRace(_Race):
                 self.families[fold, vocabulary] = self.start_family(vocabulary, train)
             for setting, (vocabulary, depth) in enumerate(self.settings):
                 family = self.families[fold, vocabulary]
-                self.growers[fold, setting] = _family_steps(family, depth)
+                self.growers[fold, setting] = family.steps(depth)
         for setting, (vocabulary, depth) in enumerate(self.settings):
             if depth == 2 and (vocabulary, 3) in self.settings:
                 self.deeper[setting] = self.settings.index((vocabulary, 3))
@@ -358,21 +358,15 @@ class _ClassificationRace(_Race):
             if basis[0].shape[1] <= BAR_REJ * len(described):
                 basis_for_bound = basis
             basis = None
-        state = _PathState(
-            training,  # it reads the settings only
-            context,
-            training.y[train],
-            self.max_rules,
-            ALPHA_GEN * training.curvature(len(train)),
-            basis,
-            basis_for_bound,
-        )
-        return _DepthFamily(state, [depth for v, depth in self.settings if v == vocabulary])
+        alpha = ALPHA_GEN * training.curvature(len(train))
+        state = _start_path(training.cfg, context, training.y[train], alpha, basis, basis_for_bound)
+        depths = [depth for v, depth in self.settings if v == vocabulary]
+        return _DepthFamily(state, depths, self.max_rules)
 
     def prepare(self, settings):
         """Tell the families which depths go on, so that they search for these only."""
         for (fold, vocabulary), family in self.families.items():
-            family.want = {
+            family.wanted = {
                 self.settings[s][1]
                 for s in settings
                 if self.settings[s][0] == vocabulary and self.growing[s, fold]
@@ -418,12 +412,12 @@ class _ClassificationRace(_Race):
         shared, same = self.shared[setting], self.same_rule[setting]
         for fold in range(len(shared)):
             family = self.families[fold, self.settings[setting][0]]
-            state = family.of.get(2)
+            state = family.states.get(2)
             same[fold] = bool(
                 self.growing[setting, fold]
                 and state is not None
-                and family.of.get(3) is state
-                and 3 in family.pend
+                and family.states.get(3) is state
+                and 3 in family.waiting
             )
             if shared[fold] and not same[fold]:
                 self.part(setting, deeper, fold)

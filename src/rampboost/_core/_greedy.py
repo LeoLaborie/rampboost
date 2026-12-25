@@ -28,6 +28,7 @@ The search needs ``b'A^-1 b`` for many candidates at once. With a Cholesky facto
 """
 
 import math
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.linalg import solve_triangular
@@ -59,6 +60,7 @@ class _Span:
         return self.vectors[size] if self.size > size else None
 
 
+@dataclass
 class _Novelty:
     """Which single conditions would still add something to the model.
 
@@ -68,29 +70,46 @@ class _Novelty:
     only gains a term when a rule comes in, so it is kept up to date for all conditions.
     """
 
-    def __init__(self, ctx, span, rules):
-        self.memberships, squares, _, _, coverage, _, _ = ctx
-        total = squares.sum(axis=0)
-        variation = total - coverage * coverage / len(squares)
-        self.unused = variation > 1e-12 * np.maximum(total, 1e-300)
-        for rule in rules:
-            self._use(rule)
-        self.limit = total - NOVELTY_MIN * variation
-        projections = span.basis() @ self.memberships
-        self.explained = np.einsum("kl,kl->l", projections, projections)
-
-    def _use(self, rule):
-        if len(rule) == 1:
-            self.unused[rule[0]] = False
+    product: object  # a function: vectors, one per row -> their products with the memberships
+    unused: np.ndarray  # False for a condition that is a rule of the model, or that is constant
+    limit: np.ndarray  # above this sum, too little is left
+    explained: np.ndarray  # sum of (e_i'q)^2
 
     def mask(self):
         return self.unused & (self.explained < self.limit)
 
-    def add(self, rule, vector):
-        """A rule came in. ``vector`` is what ``_Span.add`` returned for it."""
-        self._use(rule)
+    def after(self, rule, vector):
+        """The same thing with one more rule. ``vector`` is the new vector of the span, or None if
+        the rule adds none."""
+        unused, explained = self.unused, self.explained
+        if len(rule) == 1:
+            unused = unused.copy()
+            unused[rule[0]] = False
         if vector is not None:
-            self.explained = self.explained + (vector @ self.memberships) ** 2
+            explained = explained + self.product(vector[None])[0] ** 2
+        return replace(self, unused=unused, explained=explained)
+
+
+def _start_novelty(ctx, span, rules=(), totals=None, product=None):
+    """The ``_Novelty`` of a model with some rules, whose columns span the rows of ``span``.
+
+    ``totals`` (sum of the squared memberships of each condition) and ``product`` can replace what
+    ``ctx`` has.
+    """
+    memberships, squares, _, _, coverage, _, _ = ctx
+    if totals is None:
+        totals = squares.sum(axis=0)
+    if product is None:
+
+        def product(vectors):
+            return vectors @ memberships
+
+    variation = totals - coverage * coverage / span.shape[1]
+    unused = variation > 1e-12 * np.maximum(totals, 1e-300)
+    unused[[rule[0] for rule in rules if len(rule) == 1]] = False
+    projections = product(span)
+    explained = np.einsum("kl,kl->l", projections, projections)
+    return _Novelty(product, unused, totals - NOVELTY_MIN * variation, explained)
 
 
 def _leave_one_out(errors, Ut):
@@ -155,7 +174,7 @@ def _new_rules(cfg, ctx, y, depths, alpha, start=(), leave_one_out=False, track_
             span.add(column)
         theta = np.append(theta, np.zeros(len(start)))
         theta = _refit(cfg, Q, y, _penalties(Q.shape[1], alpha), theta)
-    novelty = _Novelty(ctx, span, start) if track_novelty else None
+    novelty = _start_novelty(ctx, span.basis(), start) if track_novelty else None
     # Regression: keep the float32 products of earlier steps, with a bound on their error.
     shortcut = {"cert": _CertProj(Phi32, Phi2)} if regression else {"bar_skip": True}
     for depth in depths[len(start) :]:
@@ -179,7 +198,7 @@ def _new_rules(cfg, ctx, y, depths, alpha, start=(), leave_one_out=False, track_
         Q = np.column_stack([Q, memberships])
         vector = span.add(memberships)
         if track_novelty:
-            novelty.add(rule, vector)
+            novelty = novelty.after(rule, vector)
         penalties = _penalties(Q.shape[1], alpha)
         theta = _refit(cfg, Q, y, penalties, np.append(theta, 0.0))
         yield rule
@@ -220,7 +239,7 @@ def _grow_many_rows(cfg, ctx, y, depths, alpha, start, leave_one_out, track_nove
     # ||U'q||^2 for all conditions, and for the candidates of earlier steps
     explained = _IncProj(Phi32, np.einsum("kl,kl->l", projections, projections))
     del projections
-    novelty = _Novelty(ctx, span, rules) if track_novelty else None
+    novelty = _start_novelty(ctx, span.basis(), rules) if track_novelty else None
     ones = np.ones(n)
     basis = ctx.hb if isinstance(ctx, _Ctx) else None
     in_basis = _HatInc(basis, Phi2) if basis is not None else None
@@ -256,5 +275,5 @@ def _grow_many_rows(cfg, ctx, y, depths, alpha, start, leave_one_out, track_nove
         explained.p1 = explained.p1 + (u @ Phi) ** 2
         vector = span.add(memberships)
         if track_novelty:
-            novelty.add(rule, vector)
+            novelty = novelty.after(rule, vector)
     return rules

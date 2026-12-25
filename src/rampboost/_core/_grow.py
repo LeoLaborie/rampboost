@@ -1,533 +1,360 @@
-import math
+"""Grow lists of rules in faster ways, and swap the rules of a finished list.
+
+``_greedy.py`` explains what a path of rules is, and grows one in the plain way: search for the rule
+with the largest gain, add it, fit all weights again. In classification, this file has three
+shortcuts that find the same rules, up to rounding:
+
+- one search for several paths. The cross-validation grows paths with at most 1, 2 and 3 conditions
+  in a rule. They often begin with the same rules. A search goes through all sizes, so the one for 3
+  conditions also finds the best rule with at most 1 or 2. ``_DepthFamily`` makes the paths share
+  their searches for as long as they agree;
+- one Cholesky factor for the search and for the fit that follows (``_refit_lag``), with many rows;
+- products in a smaller basis than the memberships of all candidates (see ``_hat.py``).
+
+In regression, ``_grow_inc`` makes a path longer.
+
+``_swap`` corrects a finished list: a rule that was the best one when it came in may be of little
+use once the others are there.
+"""
+
+from dataclasses import dataclass, field, replace
 
 import numpy as np
-from scipy.linalg import solve_triangular
 
-from ._candidates import _IncProj
-from ._config import BIG_ROWS, LEAN_CAP, MAX_SWAPS, NOVELTY_MIN, PEN0, SWAP_TOL, SWAP_TRY
+from ._config import BIG_ROWS, MAX_SWAPS, SWAP_TOL, SWAP_TRY
+from ._greedy import _depths, _grow_many_rows, _Novelty, _start_novelty
 from ._hat import _HatInc
 from ._labels import _Ctx, _rule_matrix
-from ._linalg import _gs_add, _gs_basis, _ut, _ut_tri
-from ._loss import _bias0, _dispersion, _gh, _objective, _refit, _refit_lag
+from ._linalg import _gs_add, _gs_basis, _spm, _ut, _ut_tri
+from ._loss import _bias0, _dispersion, _gh, _objective, _penalties, _refit, _refit_lag
 from ._search import _search, _search_hb, _search_hinc
 
 
+def _usable(best):
+    """What a search found, or None if its score is not above 0, up to rounding."""
+    return best if best is not None and best[0] > 1e-12 else None
+
+
+# ---- classification
+
+
+@dataclass
 class _PathState:
-    """State of _grow_steps between two rules (one fold, one vocabulary, no depth): the
-    rules so far, their weights, the span basis and the novelty sums."""
+    """The rules of a path so far, and what the search for the next one needs.
 
-    def __init__(self, model=None, ctx=None, y=None, kmax=0, alpha=0.0, hb=None, chb=None):
-        if model is None:
-            return
-        self.chb = chb
-        Phi, Phi2, _, _, cov1, _, _ = ctx
-        n = len(y)
-        self.model, self.ctx, self.y, self.kmax, self.alpha, self.hb = (
-            model,
-            ctx,
-            y,
-            kmax,
-            alpha,
-            hb,
-        )
-        self.chosen = set()
-        self.Q = np.ones((n, 1))
-        self.QT = np.ones((1, n))
-        self.theta = np.array([_bias0(model.cfg, y)])
-        self.E = np.empty((kmax + 1, n))
-        self.E[0] = 1.0 / math.sqrt(n)
-        self.r = 1
-        sq = Phi2.sum(axis=0)
-        ssc = sq - cov1 * cov1 / n
-        self.nov_ok = ssc > 1e-12 * np.maximum(sq, 1e-300)
-        self.nov_bar = sq - NOVELTY_MIN * ssc
-        self.nov = (self.E[0] @ Phi) ** 2
-        self.k = 0
-        self.lag = None
+    ``add`` returns a new state and leaves this one as it is, so several paths can share a state.
+    """
 
-    def copy(self):
-        c = _PathState()
-        c.model, c.ctx, c.y, c.kmax, c.alpha, c.hb = (
-            self.model,
-            self.ctx,
-            self.y,
-            self.kmax,
-            self.alpha,
-            self.hb,
-        )
-        c.chb = self.chb
-        c.chosen = set(self.chosen)
-        c.Q, c.QT, c.theta = (self.Q, self.QT, self.theta)
-        c.E = self.E.copy()
-        c.r = self.r
-        c.nov_ok = self.nov_ok.copy()
-        c.nov_bar, c.nov = (self.nov_bar, self.nov)
-        c.k = self.k
-        c.lag = self.lag
-        return c
+    # The same in all states of a path
+    cfg: object
+    ctx: tuple  # the candidate conditions (see ``_context``)
+    y: np.ndarray
+    alpha: float  # penalty of the weights
+    basis: tuple | None  # basis of the memberships (see ``_hat_design``)
+    basis_for_bound: tuple | None  # a larger one, only used to end a search early
+    in_basis: bool  # whether all products of the search go through ``basis``
+    keep_factor: bool  # whether ``add`` uses the Cholesky factor of ``search``
+    store: object  # None, or a function that gives the first k columns of Q in a shared table
+    # The rules
+    chosen: set
+    Q: np.ndarray | None  # ones, then the memberships of each rule; None with ``store``
+    QT: np.ndarray | None  # Q', stored row by row
+    theta: np.ndarray  # the intercept and the weights
+    span: np.ndarray  # orthonormal rows with the same span as the columns of Q
+    novelty: _Novelty
+    # Left by ``search`` for ``add``
+    factor: list | None = field(default=None, init=False)
+
+    def size(self):
+        return len(self.theta) - 1
 
     def search(self, depth):
-        """The search of _grow_steps to depth: the best after each level (a list)."""
-        Phi, Phi2, Phi32, var_of, cov1, min_cov, max_cov = self.ctx
-        model, y, Q, hb, alpha = (self.model, self.y, self.Q, self.hb, self.alpha)
-        g, h = _gh(model.cfg, y, Q @ self.theta)
-        pen = np.full(Q.shape[1], alpha)
-        pen[0] = PEN0
-        novel = self.nov_ok & (self.nov < self.nov_bar)
-        self.lag = None
-        levels = []
-        if hb is None or hb[3]["own"].size:
-            Ut = _ut(Q, h, pen, QT=self.QT)
-            _search(
-                Phi,
-                Phi2,
-                Phi32,
-                cov1,
-                var_of,
-                g,
-                h,
-                Ut,
-                self.E[: self.r],
-                _dispersion(model.cfg, g),
-                alpha,
-                depth,
-                min_cov,
-                max_cov,
-                self.chosen,
-                None if hb is None else hb[:3],
-                novel=novel,
-                levels=levels,
-                bar_skip=model.task == "binary",
-                haux=None if hb is None else hb[3],
-                chb=self.chb,
-            )
-        elif len(y) >= BIG_ROWS:
-            Ut, Lc, hQ = _ut_tri(Q, h, pen, keep=True)
-            if model.task == "binary":
-                self.lag = (Lc, hQ)
-            del Lc, hQ
+        """The best rule with at most 1, 2... ``depth`` conditions: a list of (score, rule,
+        memberships). It is shorter if the search ends before."""
+        n_columns = len(self.theta)
+        Q = self.Q if self.store is None else self.store(n_columns)
+        g, h = _gh(self.cfg, self.y, Q @ self.theta)
+        penalties = _penalties(n_columns, self.alpha)
+        if not self.in_basis:
+            Ut = _ut(Q, h, penalties, QT=self.QT)
+        elif self.keep_factor:
+            Ut, *self.factor = _ut_tri(Q, h, penalties, keep=True)
         else:
-            Ut = _ut_tri(Q, h, pen, QT=self.QT)
-        if hb is not None and (not hb[3]["own"].size):
-            _search_hb(
-                Phi,
-                Phi2,
-                Phi32,
-                cov1,
-                var_of,
-                g,
-                h,
-                Ut,
-                self.E[: self.r],
-                _dispersion(model.cfg, g),
-                alpha,
-                depth,
-                min_cov,
-                max_cov,
-                self.chosen,
-                hb,
-                novel=novel,
-                levels=levels,
-                bar_skip=model.task == "binary",
-            )
+            Ut = _ut_tri(Q, h, penalties, QT=self.QT)
+        memberships, squares, memberships32, columns, coverage, min_cov, max_cov = self.ctx
+        candidates = (memberships, squares, memberships32, coverage, columns)
+        noise = _dispersion(self.cfg, g)
+        limits = (self.alpha, depth, min_cov, max_cov, self.chosen)
+        arguments = (*candidates, g, h, Ut, self.span, noise, *limits)
+        levels = []
+        options = {"novel": self.novelty.mask(), "levels": levels, "bar_skip": True}
+        if self.in_basis:
+            _search_hb(*arguments, self.basis, **options)
+        elif self.basis is not None:
+            _search(*arguments, self.basis[:3], haux=self.basis[3], **options)
+        else:
+            _search(*arguments, chb=self.basis_for_bound, **options)
         return levels
 
-    def apply(self, best):
-        """The rule found joins: weights refitted, span basis and novelty sums grown."""
-        Phi = self.ctx[0]
-        model, y, alpha = (self.model, self.y, self.alpha)
-        _, rule, m = best
-        self.chosen.add(rule)
-        if len(rule) == 1:
-            self.nov_ok[rule[0]] = False
-        Q = np.column_stack([self.Q, m])
-        QT = np.vstack([self.QT, m])
-        pen = np.full(Q.shape[1], alpha)
-        pen[0] = PEN0
-        if self.lag is not None:
-            self.theta = _refit_lag(model.cfg, Q, y, pen, np.append(self.theta, 0.0), *self.lag)
+    def add(self, best):
+        """The state with one more rule. ``best`` is one of the results of ``search``."""
+        _, rule, memberships = best
+        n_columns = len(self.theta) + 1
+        if self.store is None:
+            Q = np.column_stack([self.Q, memberships])
+            QT = np.vstack([self.QT, memberships])
         else:
-            self.theta = _refit(model.cfg, Q, y, pen, np.append(self.theta, 0.0), QT=QT)
-        self.Q, self.QT = (Q, QT)
-        E, r = (self.E, self.r)
-        v = m - E[:r].T @ (E[:r] @ m)
-        v -= E[:r].T @ (E[:r] @ v)
-        nv = float(np.sqrt(v @ v))
-        if nv > 1e-07 * float(np.sqrt(m @ m)):
-            E[r] = v / nv
-            self.nov = self.nov + (E[r] @ Phi) ** 2
-            self.r = r + 1
-        self.k += 1
+            Q, QT = self.store(n_columns), None
+            Q[:, -1] = memberships
+        penalties = _penalties(n_columns, self.alpha)
+        start = np.append(self.theta, 0.0)
+        if self.factor is None:
+            theta = _refit(self.cfg, Q, self.y, penalties, start, QT=QT)
+        else:
+            theta = _refit_lag(self.cfg, Q, self.y, penalties, start, *self.factor)
+        span = np.vstack([self.span, np.empty(len(self.y))])
+        span = span[: _gs_add(span, len(self.span), memberships)]
+        vector = span[-1] if len(span) > len(self.span) else None
+        return replace(
+            self,
+            chosen=self.chosen | {rule},
+            Q=Q if self.store is None else None,  # the table can move
+            QT=QT,
+            theta=theta,
+            span=span,
+            novelty=self.novelty.after(rule, vector),
+        )
+
+
+def _start_path(cfg, ctx, y, alpha, basis=None, basis_for_bound=None):
+    """The state of a path without rules, for a classifier."""
+    n = len(y)
+    span = np.full((1, n), 1.0 / np.sqrt(n))
+    in_basis = basis is not None and not basis[3]["own"].size
+    return _PathState(
+        cfg=cfg,
+        ctx=ctx,
+        y=y,
+        alpha=alpha,
+        basis=basis,
+        basis_for_bound=basis_for_bound,
+        in_basis=in_basis,
+        keep_factor=n >= BIG_ROWS,
+        store=None,
+        chosen=set(),
+        Q=np.ones((n, 1)),
+        QT=np.ones((1, n)),
+        theta=np.array([_bias0(cfg, y)]),
+        span=span,
+        novelty=_start_novelty(ctx, span),
+    )
 
 
 class _DepthFamily:
-    """Fold paths of the configurations (v, 1), (v, 2), ... of one vocabulary on one fold.
-    Paths whose rules agree so far share one state: a search to the deepest depth among
-    them ranks the shallower levels exactly as their own searches would (_search adds
-    the levels one after the other), so one search and one refit serve them all; a path
-    that takes another rule, or does not move at this step, goes on from a copy.
-    want: the depths that the caller advances at this step."""
+    """The paths of one vocabulary in one fold, one per limit on the number of conditions (depth).
 
-    def __init__(self, state, depths):
-        self.of = {d: state for d in depths}
-        self.pend = {}
-        self.want = set(depths)
+    Paths with the same rules so far share one state. ``next`` searches once for all of them, up to
+    the largest depth. Those that take the same rule then share the next state too.
+    """
 
-    def next(self, d):
-        if d in self.pend:
-            return self.pend.pop(d)
-        st = self.of.get(d)
-        if st is None:
+    def __init__(self, state, depths, max_rules):
+        self.max_rules = max_rules
+        self.states = {depth: state for depth in depths}  # without the paths that have ended
+        self.waiting = {}  # depth -> a rule found by the search of another path; None: the end
+        self.wanted = set(depths)  # the paths that the caller moves on at this step
+
+    def next(self, depth):
+        """The next rule of a path, or None if it has ended."""
+        if depth in self.waiting:
+            return self.waiting.pop(depth)
+        state = self.states.get(depth)
+        if state is None:
             return None
-        mates = [e for e in sorted(self.of) if self.of[e] is st]
-        go = [e for e in mates if e == d or (e in self.want and e not in self.pend)]
-        for e in mates:
-            if e not in go:
-                self.of[e] = st.copy()
-        res = {}
-        if st.k < st.kmax:
-            levels = st.search(max(go))
-            for e in go:
-                b = levels[min(e, len(levels)) - 1] if levels else None
-                res[e] = b if b is not None and b[0] > 1e-12 else None
-        groups = {}
-        for e in go:
-            groups.setdefault(None if res.get(e) is None else res[e][1], []).append(e)
-        keys = [key for key in groups if key is not None]
-        states = {key: st if i == 0 else st.copy() for i, key in enumerate(keys)}
-        for key in keys:
-            states[key].apply(res[groups[key][0]])
-            for e in groups[key]:
-                self.of[e] = states[key]
-        for e in groups.get(None, []):
-            del self.of[e]
-        for e in go:
-            if e != d:
-                self.pend[e] = None if res.get(e) is None else res[e][1]
-        return None if res.get(d) is None else res[d][1]
+        together = [
+            other
+            for other in sorted(self.states)
+            if self.states[other] is state
+            and (other == depth or (other in self.wanted and other not in self.waiting))
+        ]
+        levels = state.search(max(together)) if state.size() < self.max_rules else [None]
+        after = {}  # rule -> state
+        for other in together:
+            best = _usable(levels[min(other, len(levels)) - 1])
+            if best is None:
+                self.waiting[other] = None
+                del self.states[other]
+                continue
+            self.waiting[other] = rule = best[1]
+            if rule not in after:
+                after[rule] = state.add(best)
+            self.states[other] = after[rule]
+        return self.waiting.pop(depth)
+
+    def steps(self, depth):
+        """Yield the rules of a path."""
+        while (rule := self.next(depth)) is not None:
+            yield rule
 
 
-def _family_steps(fam, d):
-    """Generator of the rules of depth d of a _DepthFamily (as _grow_steps yields them)."""
-    while True:
-        rule = fam.next(d)
+def _replay_steps(rules, path):
+    """Yield the rules that a path has already given, then the next ones."""
+    yield from list(rules)
+    yield from path
+
+
+def _path_steps(state, depth, max_rules):
+    """Yield the rules of a path that shares nothing."""
+    while state.size() < max_rules:
+        state, rule = _step(state, depth)
         if rule is None:
             return
         yield rule
 
 
-def _replay_steps(rules, gen):
-    """The rules a path generator already yielded, then the generator itself."""
-    for rule in list(rules):
-        yield rule
-    for rule in gen:
-        yield rule
+def _step(state, depth):
+    """The next state and its new rule. A function, so that its large arrays do not live on while
+    ``_path_steps`` waits."""
+    best = _usable(state.search(depth)[-1])
+    return (state, None) if best is None else (state.add(best), best[1])
 
 
-def _grow_inc(cfg, ctx, y, depth, kmax, alpha, start, depth2, switch):
-    """_grow from start (squared loss, plain residuals), U' grown by bordering."""
-    Phi, Phi2, Phi32, var_of, cov1, min_cov, max_cov = ctx
-    n = len(y)
-    rules = list(start)
-    chosen = set(rules)
-    Q = np.column_stack([np.ones(n), _rule_matrix(Phi, rules)])
-    kq = Q.shape[1]
-    pen = np.full(kq, alpha)
-    pen[0] = PEN0
-    try:
-        Lc = np.linalg.cholesky(Q.T @ Q + np.diag(pen))
-    except np.linalg.LinAlgError:
-        return None
-    U = np.empty((kq + kmax, n))
-    U[:kq] = solve_triangular(Lc, Q.T, lower=True, check_finite=False)
-    z = list(U[:kq] @ y)
-    E = np.empty((kq + kmax, n))
-    r = 0
-    for j in range(kq):
-        r = _gs_add(E, r, Q[:, j])
-    P = U[:kq] @ Phi
-    inc = _IncProj(Phi32, np.einsum("kl,kl->l", P, P))
-    ones = np.ones(n)
-    for _ in range(kmax - len(rules)):
-        Ut = U[:kq]
-        g = y - Ut.T @ np.array(z)
-        inc.Ut = Ut
-        dpt = depth2 if switch is not None and len(rules) >= switch else depth
-        best = _search(
-            Phi,
-            Phi2,
-            Phi32,
-            cov1,
-            var_of,
-            g,
-            ones,
-            Ut,
-            E[:r],
-            _dispersion(cfg, g),
-            alpha,
-            dpt,
-            min_cov,
-            max_cov,
-            chosen,
-            inc=inc,
-        )
-        if best is None or not best[0] > 1e-12:
-            break
-        _, rule, m = best
-        rules.append(rule)
-        chosen.add(rule)
-        lv = Ut @ m
-        d2 = float(m @ m) + alpha - float(lv @ lv)
-        if not d2 > 0.0:
-            return None
-        u = (m - Ut.T @ lv) / math.sqrt(d2)
-        U[kq] = u
-        kq += 1
-        z.append(float(u @ y))
-        inc.p1 = inc.p1 + (u @ Phi) ** 2
-        r = _gs_add(E, r, m)
-    return rules
-
-
-def _grow_steps(cfg, ctx, y, depth, kmax, alpha, hb=None):
-    """_grow (no warm start, depth switch or leave-one-out), one rule per step; the
-    span basis grows by Gram-Schmidt."""
-    Phi, Phi2, Phi32, var_of, cov1, min_cov, max_cov = ctx
-    n = len(y)
-    chosen = set()
-    Q = np.ones((n, 1))
-    theta = np.array([_bias0(cfg, y)])
-    E = np.empty((kmax + 1, n))
-    E[0] = 1.0 / math.sqrt(n)
-    r = 1
-    sq = Phi2.sum(axis=0)
-    ssc = sq - cov1 * cov1 / n
-    nov_ok = ssc > 1e-12 * np.maximum(sq, 1e-300)
-    nov_bar = sq - NOVELTY_MIN * ssc
-    nov = (E[0] @ Phi) ** 2
-    for _ in range(kmax):
-        g, h = _gh(cfg, y, Q @ theta)
-        pen = np.full(Q.shape[1], alpha)
-        pen[0] = PEN0
-        novel = nov_ok & (nov < nov_bar)
-        Ut, Lc, hQ = _ut_tri(Q, h, pen, keep=True)
-        lag = (Lc, hQ)
-        del Lc, hQ
-        best = _search_hb(
-            Phi,
-            Phi2,
-            Phi32,
-            cov1,
-            var_of,
-            g,
-            h,
-            Ut,
-            E[:r],
-            _dispersion(cfg, g),
-            alpha,
-            depth,
-            min_cov,
-            max_cov,
-            chosen,
-            hb,
-            novel=novel,
-            bar_skip=True,
-        )
-        del Ut
-        if best is None or not best[0] > 1e-12:
-            return
-        _, rule, m = best
-        chosen.add(rule)
-        if len(rule) == 1:
-            nov_ok[rule[0]] = False
-        Q = np.column_stack([Q, m])
-        pen = np.full(Q.shape[1], alpha)
-        pen[0] = PEN0
-        theta = _refit_lag(cfg, Q, y, pen, np.append(theta, 0.0), *lag)
-        del lag
-        v = m - E[:r].T @ (E[:r] @ m)
-        v -= E[:r].T @ (E[:r] @ v)
-        nv = float(np.sqrt(v @ v))
-        if nv > 1e-07 * float(np.sqrt(m @ m)):
-            E[r] = v / nv
-            nov = nov + (E[r] @ Phi) ** 2
-            r += 1
-        yield rule
+def _grow_steps(cfg, ctx, y, depth, kmax, alpha, hb):
+    """Yield the rules of a classifier with many rows: at most ``kmax``, with at most ``depth``
+    conditions. ``hb`` is the basis of the memberships."""
+    state = replace(_start_path(cfg, ctx, y, alpha, hb), in_basis=True)
+    return _path_steps(state, depth, kmax)
 
 
 def _grow_lean(cfg, ctx, y, depth, kmax, alpha, hb, store):
-    """_grow_steps on a _RowsPhi, columns written to store."""
-    Phi, sq, _, var_of, cov1, min_cov, max_cov = ctx
-    Hb, _, Cs, aux = hb
-    CT = Cs.T.tocsr()
+    """``_grow_steps`` with less memory, for the cross-validation.
+
+    ``ctx`` and ``hb`` come from ``_lean_context``: the memberships of the candidates are not copied
+    for each fold, and ``ctx`` has the sums of their squares only. ``store(k)`` gives the first k
+    columns of Q, in a table that the caller owns. The columns of the rules are written there.
+    """
+    memberships, totals, _, *others = ctx
+    H, tables = hb[0], hb[3]
     n = len(y)
-    chosen = set()
-    theta = np.array([_bias0(cfg, y)])
-    E = np.empty((int(min(kmax + 1, LEAN_CAP)), n))
-    E[0] = 1.0 / math.sqrt(n)
-    r = 1
-    ssc = sq - cov1 * cov1 / n
-    nov_ok = ssc > 1e-12 * np.maximum(sq, 1e-300)
-    nov_bar = sq - NOVELTY_MIN * ssc
-    nov = (CT @ (E[0] @ Hb)) ** 2
-    for k in range(kmax):
-        Q = store(k + 1)
-        g, h = _gh(cfg, y, Q @ theta)
-        pen = np.full(k + 1, alpha)
-        pen[0] = PEN0
-        novel = nov_ok & (nov < nov_bar)
-        Ut, Lc, hQ = _ut_tri(Q, h, pen, keep=True)
-        best = _search_hb(
-            Phi,
-            None,
-            None,
-            cov1,
-            var_of,
-            g,
-            h,
-            Ut,
-            E[:r],
-            _dispersion(cfg, g),
-            alpha,
-            depth,
-            min_cov,
-            max_cov,
-            chosen,
-            hb,
-            novel=novel,
-            bar_skip=cfg.task == "binary",
-        )
-        if best is None or not best[0] > 1e-12:
-            return
-        _, rule, m = best
-        chosen.add(rule)
-        if len(rule) == 1:
-            nov_ok[rule[0]] = False
-        Q = store(k + 2)
-        Q[:, k + 1] = m
-        pen = np.full(k + 2, alpha)
-        pen[0] = PEN0
-        theta = _refit_lag(cfg, Q, y, pen, np.append(theta, 0.0), Lc, hQ)
-        del Lc, hQ
-        v = m - E[:r].T @ (E[:r] @ m)
-        v -= E[:r].T @ (E[:r] @ v)
-        nv = float(np.sqrt(v @ v))
-        if nv > 1e-07 * float(np.sqrt(m @ m)):
-            if r == E.shape[0]:
-                E = np.vstack([E, np.empty((int(min(LEAN_CAP // 2, kmax + 1 - r)), n))])
-            E[r] = v / nv
-            nov = nov + (CT @ (E[r] @ Hb)) ** 2
-            r += 1
-        del Ut, g, h, best, m, v, Q
-        yield rule
+    span = np.full((1, n), 1.0 / np.sqrt(n))
+    novelty = _start_novelty(
+        ctx, span, totals=totals, product=lambda rows: _spm(rows @ H, tables["CT"])
+    )
+    state = _PathState(
+        cfg=cfg,
+        ctx=(memberships, None, None, *others),
+        y=y,
+        alpha=alpha,
+        basis=hb,
+        basis_for_bound=None,
+        in_basis=True,
+        keep_factor=True,
+        store=store,
+        chosen=set(),
+        Q=None,
+        QT=None,
+        theta=np.array([_bias0(cfg, y)]),
+        span=span,
+        novelty=novelty,
+    )
+    return _path_steps(state, depth, kmax)
+
+
+# ---- regression
+
+
+def _grow_inc(cfg, ctx, y, depth, kmax, alpha, start, depth2, switch):
+    """Make a path longer, in regression: the rules of ``start``, then new ones, up to ``kmax``.
+
+    The rules have at most ``depth`` conditions, then ``depth2`` from rule number ``switch`` on
+    (counted from 0). This is ``_grow`` with the updates of ``_grow_many_rows``, for any number of
+    rows.
+    """
+    n_first = kmax if switch is None else switch
+    depths = _depths(depth, n_first, depth2, kmax)
+    return _grow_many_rows(cfg, ctx, y, depths, alpha, start, False, False)
+
+
+# ---- swaps
 
 
 def _swap(cfg, ctx, y, rules, depth, alpha, hb=None):
-    """Exchange rules at fixed size while the exact penalised objective decreases."""
-    Phi, Phi2, Phi32, var_of, cov1, min_cov, max_cov = ctx
-    n = len(y)
+    """Replace the weakest rules by better ones, for the same number of rules.
+
+    One of the ``SWAP_TRY`` weakest rules leaves. The other weights are fitted again, the best new
+    rule comes in, and all weights are fitted again. The swap is kept if the penalised loss on the
+    training rows gets lower. This goes on until no swap is kept, or for ``MAX_SWAPS`` swaps.
+
+    ``hb`` is the basis of the memberships, in classification with many rows. Returns the rules, new
+    ones last.
+    """
     rules = list(rules)
-    K = len(rules)
-    if K == 0:
+    if not rules:
         return rules
-    pen = np.full(K + 1, alpha)
-    pen[0] = PEN0
-    Q = np.column_stack([np.ones(n), _rule_matrix(Phi, rules)])
-    theta0 = np.zeros(K + 1)
-    theta0[0] = _bias0(cfg, y)
-    theta = _refit(cfg, Q, y, pen, theta0)
-    obj = _objective(cfg, Q, y, pen, theta)
-    hz = None
-    if hb is None and isinstance(ctx, _Ctx) and (ctx.hb is not None):
-        hz = _HatInc(ctx.hb, Phi2)
+    penalties = _penalties(len(rules) + 1, alpha)
+    Q = np.column_stack([np.ones(len(y)), _rule_matrix(ctx[0], rules)])
+    start = np.zeros(len(rules) + 1)
+    start[0] = _bias0(cfg, y)
+    theta = _refit(cfg, Q, y, penalties, start)
+    loss = _objective(cfg, Q, y, penalties, theta)
     for _ in range(MAX_SWAPS):
-        _, h = _gh(cfg, y, Q @ theta)
-        A = Q.T @ (Q * h[:, None]) + np.diag(pen)
-        try:
-            dinv = np.diag(np.linalg.inv(A))
-        except np.linalg.LinAlgError:
-            break
-        cost = theta[1:] ** 2 / np.maximum(dinv[1:], 1e-300)
-        swapped = False
-        for j in np.argsort(cost)[:SWAP_TRY]:
-            col = int(j) + 1
-            keep = np.array([c for c in range(K + 1) if c != col], dtype=int)
-            Qm = Q[:, keep]
-            pm = pen[keep]
-            tm = _refit(cfg, Qm, y, pm, theta[keep])
-            gm, hm = _gh(cfg, y, Qm @ tm)
-            Z = _gs_basis(Qm)
-            if hb is not None:
-                Ut = _ut_tri(Qm, hm, pm)
-                best = _search_hb(
-                    Phi,
-                    Phi2,
-                    Phi32,
-                    cov1,
-                    var_of,
-                    gm,
-                    hm,
-                    Ut,
-                    Z,
-                    _dispersion(cfg, gm),
-                    alpha,
-                    depth,
-                    min_cov,
-                    max_cov,
-                    set(rules),
-                    hb,
-                    bar_skip=cfg.task == "binary",
-                )
-            elif hz is not None:
-                hz.memo, hz.UT, hz.kt = ({}, None, 0)
-                best = _search_hinc(
-                    Phi,
-                    Phi2,
-                    cov1,
-                    var_of,
-                    gm,
-                    _ut(Qm, hm, pm),
-                    Z,
-                    _dispersion(cfg, gm),
-                    alpha,
-                    depth,
-                    min_cov,
-                    max_cov,
-                    set(rules),
-                    hz,
-                )
-            else:
-                Ut = _ut(Qm, hm, pm)
-                best = _search(
-                    Phi,
-                    Phi2,
-                    Phi32,
-                    cov1,
-                    var_of,
-                    gm,
-                    hm,
-                    Ut,
-                    Z,
-                    _dispersion(cfg, gm),
-                    alpha,
-                    depth,
-                    min_cov,
-                    max_cov,
-                    set(rules),
-                    bar_skip=cfg.task == "binary",
-                )
-            if best is None or not best[0] > 1e-12:
+        for place in _weakest(cfg, Q, y, penalties, theta):
+            others = np.array([k for k in range(len(theta)) if k != place + 1], dtype=int)
+            Q_others = Q[:, others]
+            theta_others = _refit(cfg, Q_others, y, penalties[others], theta[others])
+            # The rule that leaves is still in ``rules``, so that it cannot come back.
+            limits = (alpha, depth, set(rules))
+            best = _best_to_add(cfg, ctx, y, Q_others, theta_others, penalties[others], limits, hb)
+            if best is None:
                 continue
-            _, rule, m = best
-            Qn = np.column_stack([Qm, m])
-            tn = _refit(cfg, Qn, y, pen, np.append(tm, 0.0))
-            on = _objective(cfg, Qn, y, pen, tn)
-            if on < obj - SWAP_TOL * (1.0 + abs(obj)):
-                del rules[col - 1]
+            _, rule, memberships = best
+            Q_new = np.column_stack([Q_others, memberships])
+            theta_new = _refit(cfg, Q_new, y, penalties, np.append(theta_others, 0.0))
+            loss_new = _objective(cfg, Q_new, y, penalties, theta_new)
+            if loss_new < loss - SWAP_TOL * (1.0 + abs(loss)):
+                del rules[place]
                 rules.append(rule)
-                Q, theta, obj = (Qn, tn, on)
-                swapped = True
+                Q, theta, loss = Q_new, theta_new, loss_new
                 break
-        if not swapped:
-            break
+        else:
+            break  # no swap was kept
     return rules
+
+
+def _weakest(cfg, Q, y, penalties, theta):
+    """The places of the ``SWAP_TRY`` rules whose loss would cost least, the cheapest first.
+
+    If rule k leaves and the other weights are fitted again, the penalised loss goes up by
+
+        theta_k^2 / (A^-1)_kk    A = Q'HQ + penalties
+
+    in regression. In classification, this is twice the rise of a quadratic approximation.
+    """
+    _, h = _gh(cfg, y, Q @ theta)
+    A = Q.T @ (Q * h[:, None]) + np.diag(penalties)
+    try:
+        inverse = np.linalg.inv(A)
+    except np.linalg.LinAlgError:
+        return []
+    cost = theta[1:] ** 2 / np.maximum(np.diag(inverse)[1:], 1e-300)
+    return np.argsort(cost)[:SWAP_TRY].tolist()
+
+
+def _best_to_add(cfg, ctx, y, Q, theta, penalties, limits, basis):
+    """The best rule to add to a model, as (score, rule, memberships), or None. ``limits`` holds the
+    penalty of its weight, its largest number of conditions, and the rules that it cannot be."""
+    memberships, squares, memberships32, columns, coverage, min_cov, max_cov = ctx
+    alpha, depth, excluded = limits
+    g, h = _gh(cfg, y, Q @ theta)
+    span = _gs_basis(Q)
+    limits = (_dispersion(cfg, g), alpha, depth, min_cov, max_cov, excluded)
+    if basis is None and isinstance(ctx, _Ctx) and ctx.hb is not None:  # regression, many rows
+        candidates = (memberships, squares, coverage, columns)
+        sums = _HatInc(ctx.hb, squares)
+        return _usable(_search_hinc(*candidates, g, _ut(Q, h, penalties), span, *limits, sums))
+    candidates = (memberships, squares, memberships32, coverage, columns)
+    skip = cfg.task == "binary"
+    if basis is None:
+        Ut = _ut(Q, h, penalties)
+        return _usable(_search(*candidates, g, h, Ut, span, *limits, bar_skip=skip))
+    Ut = _ut_tri(Q, h, penalties)
+    return _usable(_search_hb(*candidates, g, h, Ut, span, *limits, basis, bar_skip=skip))

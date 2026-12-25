@@ -214,11 +214,10 @@ def _longer_paths(training, vocabulary, depths, start=None, shortcut=False, leav
         y = training.y[train]
         penalty = ALPHA_GEN * training.curvature(len(train))
         first = [] if start is None else start[fold]
-        rules = None
         if shortcut:
             ends = (depths[-1], cfg.max_rules)
             rules = _grow_inc(cfg, context, y, depths[0], len(depths), penalty, first, *ends)
-        if rules is None:
+        else:
             rules = _grow(
                 cfg,
                 context,
