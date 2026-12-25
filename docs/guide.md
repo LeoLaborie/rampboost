@@ -205,7 +205,7 @@ R3      +2.54  = 0.943 x +2.69   site_north = 1; temperature = 29.58, high(16.8.
 The exported rules use these columns too: a program that reads them must build `site_north` itself.
 
 - Conditions on categories often end in `= 0`. `site_north = 0` means any site but north, which can be most rows.
-- For a pandas or polars data frame, `fit` names the columns to convert. For a numpy array of text, the error is `could not convert string to float`.
+- For a pandas or polars data frame, `fit` names the columns to convert. In a numpy array of text, numbers such as `"10"` are converted, and other text gives the error `could not convert string to float`.
 - If a text column holds numbers, use `pandas.to_numeric` instead (`DataFrame.cast` with polars).
 - Turn dates into numbers, such as days since a start date.
 - Encode number codes too (1 = north, 2 = south). A ramp from 1 to 2 would treat them as sizes.
@@ -237,6 +237,8 @@ In this text, "class 1" means "this class" and class 0 is all the others. `OneVs
 ## Repeated measurements
 
 If several rows come from the same patient, machine or batch, give `fit` one identifier per row in `groups`. Otherwise its internal cross-validation has rows of one patient on both sides, and it keeps rules that recognize the patient.
+
+Exact copies of rows, after a join or oversampling, have the same effect: the model learns noise, and can predict new rows worse than the mean of `y` does, without a warning. Drop the copies, or give all copies of a row the same identifier.
 
 ```python
 from sklearn.model_selection import GroupKFold, cross_validate
@@ -500,7 +502,7 @@ RampBoostRegressor(compact=True, max_rules=6, verbose=1).fit(X_diabetes, y_diabe
 - The longest step is usually the cross-validation at the start or, in full-mode regression, the last step, which learns the prototype rules. A lower `max_rules` shortens both.
 - Columns cost time too, and each category adds one. `OneHotEncoder(min_frequency=20)` groups the rare ones.
 - More threads help little on small data, and can make `fit` slower. To use all cores, run several fits at once, with `cross_val_score(..., n_jobs=-1)`.
-- Do not call `fit` in a thread of a program that is busy in Python, such as a web server. Python runs one thread at a time, so `fit` can take 20 times longer. Use a separate process.
+- Do not call `fit` in a thread of a program that is busy in Python, such as a web server. Python runs one thread at a time, so `fit` can take 100 times longer. Use a separate process.
 - Ctrl-C stops `fit` and loses the model, including the one from an earlier `fit` of the same object.
 
 ## What the rules do not say

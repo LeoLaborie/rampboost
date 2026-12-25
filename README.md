@@ -88,7 +88,7 @@ Try a linear model first. If it scores the same, keep it.
 - **You prefer one curve per feature:** use [EBM](https://github.com/interpretml/interpret), also more accurate than our compact mode in our tests.
 - **You want hard cut-offs, or rules within seconds:** try [fastogb](https://github.com/fyan102/fastogb), or FIGS in [imodels](https://github.com/csinva/imodels) (version 3.0.4 needs scikit-learn below 1.10).
 - **You have mostly categories, or more than two classes:** there are [recipes](https://github.com/LeoLaborie/rampboost/blob/main/docs/guide.md#text-and-category-columns), but other tools handle both directly.
-- **The largest values matter most, or lie outside the training data:** ramps are flat there, and a compact model can predict far too low.
+- **The largest values matter most, or lie outside the training data:** ramps are flat there, and a compact model can predict far too low. In full mode, predictions far outside can also move part of the way back to the mean of the target.
 
 ## Benchmarks
 

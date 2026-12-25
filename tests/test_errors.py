@@ -166,6 +166,12 @@ def test_array_of_text():
     assert "could not convert string to float" in message(RampBoostRegressor().fit, text, Y)
 
 
+def test_numbers_in_an_array_of_text_are_converted():
+    model = RampBoostRegressor(compact=True, max_rules=2)
+    expected = model.fit(X, Y).predict(X)
+    np.testing.assert_array_equal(model.fit(X.astype(str), Y).predict(X), expected)
+
+
 def test_infinite_value_in_fit():
     assert "contains infinity" in message(RampBoostRegressor().fit, np.where(X > 2, np.inf, X), Y)
 

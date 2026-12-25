@@ -59,7 +59,7 @@ The first three additions are kept only if they lower the held-out error by a se
 - A model of the logarithm of the target, in regressions with positive targets that did not take the longer model. It is mixed with the first model or replaces it.
 - A Gaussian process, in regressions that did not take the longer model. It predicts a row from its similarity to training rows [8], with the approximation called subset of regressors [11]. Similarity is a product of bell curves, one per column, so each of its reference rows (at most 100) can be written as a fuzzy rule [9]: `IF the row is near this training row`, followed by a linear formula. Its share of the prediction, at most one half, comes from a least-squares fit on held-out predictions with weights that cannot be negative, as in stacked regressions [10].
 
-One target far larger than the others can decide the weights of the last two parts alone, and make all predictions many times too large. If the model then predicts its own training rows clearly worse than their mean does, `fit` gives a warning and keeps one part only: the rules or the model of the logarithm.
+One target far larger than the others can decide the weights of the last two parts alone, and make all predictions many times too large. If the model then predicts its own training rows clearly worse than their mean does, `fit` gives a warning and keeps one part only: the rules or the model of the logarithm. Wrong values can also move the mean enough to pass this check. So, in both modes, `fit` first looks at the few targets farthest from the mean: 5% of them, and at most 10. If they make up more than 90% of the variance, it gives a warning and leaves the model as it is: check these values.
 
 ## Choose the threshold
 
