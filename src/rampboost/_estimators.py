@@ -37,6 +37,10 @@ class _BaseRampBoost(BaseEstimator):
         tags.input_tags.allow_nan = True
         return tags
 
+    def __sklearn_is_fitted__(self):
+        """What check_is_fitted asks. A fit that stopped early can have set other attributes."""
+        return hasattr(self, "n_rules_")
+
     def __getstate__(self):
         return {**super().__getstate__(), "_rampboost_version": __version__}
 
@@ -93,7 +97,7 @@ class _BaseRampBoost(BaseEstimator):
         and the rows used as centers of prototype rules. Do not share a model if the
         training data must stay private.
         """
-        check_is_fitted(self, "n_rules_")
+        check_is_fitted(self)
         return rules_to_dict(
             self._model,
             self._stats,
@@ -123,7 +127,7 @@ class _BaseRampBoost(BaseEstimator):
             If the model was not fitted with ``compact=True``, or if ``X`` does not have
             exactly one row.
         """
-        check_is_fitted(self, "n_rules_")
+        check_is_fitted(self)
         if not self._compact:
             raise ValueError(
                 "explain_text() needs a compact model. A full model can add linear formulas and "
@@ -154,7 +158,7 @@ class _BaseRampBoost(BaseEstimator):
         """
         _check_n_threads(self.n_threads)
         settings = self._settings(task)
-        vars(self).pop("n_rules_", None)  # check_is_fitted looks for this attribute
+        vars(self).pop("n_rules_", None)  # the mark of a fitted model
         return settings
 
     def _settings(self, task):
@@ -253,7 +257,7 @@ class _BaseRampBoost(BaseEstimator):
         return [f"x{j}" for j in range(self.n_features_in_)]
 
     def _check_new_rows(self, X):
-        check_is_fitted(self, "n_rules_")
+        check_is_fitted(self)
         _check_columns(X)
         return validate_data(self, X, reset=False, dtype=np.float64, ensure_all_finite="allow-nan")
 

@@ -16,6 +16,8 @@ import pytest
 from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
 from sklearn.model_selection import GridSearchCV
+from sklearn.pipeline import make_pipeline
+from sklearn.utils.validation import check_is_fitted
 from threadpoolctl import threadpool_info
 
 import rampboost
@@ -245,6 +247,8 @@ def fitted():
 
 def assert_no_model(model):
     for method, args in (
+        (check_is_fitted, (model,)),
+        (check_is_fitted, (make_pipeline(model),)),
         (model.predict, (NAMED,)),
         (model.rules_text, ()),
         (model.export_rules, ()),
