@@ -90,12 +90,15 @@ uv pip install -p ../kumo-env -r benchmarks/requirements-kumo.txt
 ../bench-env/bin/python benchmarks/tables.py
 ```
 
-`run.py` keeps the results already in `results/scores.csv` and runs only what is missing, so you can stop it with Ctrl-C and start it again. To repeat a fit, delete its line. To start from nothing, delete the file. `--pilot` runs ten datasets and writes to `runs/`, not to `results/`.
+- `run.py` keeps the lines already in `results/scores.csv` and runs only what is missing. You can stop it with Ctrl-C and start the same command again. To repeat a fit, delete its line. To start from nothing, delete the file.
+- It starts the longest fits first, and no fit that would leave less than 3 GB of memory free.
+- `--models` and `--datasets` run a part of the benchmark. `--pilot` runs one fold of ten datasets and writes to `runs/pilot/`, not to `results/`.
+- `timing.py` and `max_rules.py` make the last two tables. Run them on a machine that does nothing else.
 
 One fit alone, for example fold 0 of `1027_ESL`:
 
 ```bash
-../bench-env/bin/python benchmarks/models.py 1027_ESL 0 xgboost
+OMP_NUM_THREADS=1 ../bench-env/bin/python benchmarks/models.py 1027_ESL 0 xgboost
 ```
 
 ## Files
