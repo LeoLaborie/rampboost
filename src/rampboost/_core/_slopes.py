@@ -23,7 +23,9 @@ model without slopes, and choice c > 0 has the penalty ratio ``slope_grid[c - 1]
 
 Three ways to do less work, with the same choice at the end:
 
-- a penalty that has lost to choice 0 in too many folds to be chosen is not fitted any more;
+- a penalty that has lost to choice 0 in too many folds to be chosen is not fitted any more. In
+  classification, it still is if a weaker penalty can win, because each solution is the first guess
+  for the next one. In regression, all penalties are fitted if ``lowest_factor`` needs them;
 - in classification, a form is dropped once it has lost to ``PLAIN`` in too many folds;
 - in regressions with many rows, the losses come from systems solved in float32, with a margin for
   their error. A comparison that is closer than this margin raises ``_Unsure``: the losses are then
@@ -38,6 +40,7 @@ import numpy as np
 from ._conclusions import (
     _centres,
     _dual_solve,
+    _formula_losses,
     _klr,
     _plr,
     _plr_b,
@@ -45,7 +48,6 @@ from ._conclusions import (
     _slope_gram,
     _slope_inputs,
     _tsk_design,
-    _tsk_exact,
     _tsk_pen,
     _z_stats,
 )
@@ -54,14 +56,14 @@ from ._config import (
     CENTRES,
     EXTRAP_MIN,
     EXTRAP_REPS,
+    FOLD_PRIMAL_RATIO,
+    FOLD_SLOW_BIG,
+    FOLD_TOL_BIG,
     FORM_WIN,
     KLR_SLOW,
     KLR_TOL,
     PEN0,
     RAW,
-    S4_PRIMAL,
-    S4_SLOW_BIG,
-    S4_TOL,
     SLOPE_FORMS,
     SLOPE_SE,
     SLOPE_TOL,
@@ -69,7 +71,7 @@ from ._config import (
     TRANSFER_MAX_N,
 )
 from ._labels import _moved_designs, _rule_matrix
-from ._linalg import _s4_err
+from ._linalg import _float32_margin
 from ._loss import _bias0, _loss, _penalties, _refit
 from ._trackers import _Unsure
 from ._training import _Formulas
@@ -191,7 +193,7 @@ class _SlopeSelector:
         for choice, (loss, output) in results.items():
             if np.isfinite(loss):
                 losses[choice], outputs[choice] = loss, output
-                errors[choice] = _s4_err(loss, output) if rounded else 0.0
+                errors[choice] = _float32_margin(loss, output) if rounded else 0.0
         self.losses[form].append(losses)
         self.outputs[form].append(outputs)
         self.errors[form].append(errors)
@@ -209,7 +211,7 @@ class _SlopeSelector:
                 rounded = self.fast
                 results = self.fit_regression(fold, form, choices, fast=rounded)
                 if rounded and any(
-                    not abs(loss - fold.loss) > _s4_err(loss, output)
+                    not abs(loss - fold.loss) > _float32_margin(loss, output)
                     for loss, output in results.values()
                 ):
                     # Too close to choice 0 to say which one is better
@@ -223,7 +225,7 @@ class _SlopeSelector:
         rows = (fold.train, fold.held_out)
         ratios = (self.ratio, training.row_curvature)
         arguments = (self.cfg, training.X, training.y, rows, fold.design, form, choices, *ratios)
-        return _tsk_exact(*arguments, fast) if choices else {}
+        return _formula_losses(*arguments, fast) if choices else {}
 
     def fit_classifications(self):
         """All folds with one form, then with the next one. Returns the forms that were dropped.
@@ -241,9 +243,11 @@ class _SlopeSelector:
                 useful = np.flatnonzero(self.can_win(form))
                 results = self.fit_classification(fold, form, useful[0]) if useful.size else {}
                 if any(loss == fold.loss for loss, _ in results.values()):
-                    # The slopes change nothing here. This happens if the only rule is about missing
-                    # values, because their inputs are 0. The two losses should then differ by
-                    # rounding only, so both fits need the same precision.
+                    # The fit did not move from its first guess, the model without slopes: the
+                    # slopes change nothing in this fold. For example, S is 0 if X has one column
+                    # and the only rule is "x is missing". A fit from another first guess gives the
+                    # same model up to rounding, and rounding decides which of the two losses is
+                    # lower.
                     results = self.fit_classification(fold, form, useful[0], from_zero=True)
                 self.record(form, fold, results)
                 if reference is not None:
@@ -260,11 +264,14 @@ class _SlopeSelector:
     def fit_classification(self, fold, form, weakest, from_zero=False):
         """``{choice: (loss, held-out outputs)}``, for the penalties from place ``weakest`` on.
 
-        The strongest penalty comes first, because its solution is the closest to the model without
-        slopes. Each solution is the first guess for the next penalty. ``from_zero`` starts from
-        weights of 0 instead, and computes Hessians in float64. The limit between a fit by
-        columns and by rows is higher than for a single fit (``S4_PRIMAL``, not ``PRIMAL_RATIO``),
-        because the products Q'HQ also serve for the next penalties.
+        The strongest penalty comes first. By columns, the fit starts from the model without slopes,
+        which is the closest to this solution, or from weights of 0 with ``from_zero``, which also
+        computes the Hessians in float64. By rows, it always starts from 0. Each solution is the
+        first guess for the next penalty.
+
+        The limit between a fit by columns and by rows is higher than for a single fit
+        (``FOLD_PRIMAL_RATIO``, not ``PRIMAL_RATIO``), because the products Q'HQ also serve for the
+        next penalties.
         """
         X, y, grid = self.training.X, self.training.y, self.cfg.slope_grid
         y_train, y_held_out = y[fold.train], y[fold.held_out]
@@ -278,10 +285,10 @@ class _SlopeSelector:
         penalties = [(place + 1, self.penalty(ratio, n)) for place, ratio in enumerate(grid)]
         penalties = penalties[weakest:][::-1]
         results = {}
-        if 1 + n_rules + n_rules * n_inputs <= S4_PRIMAL * n:
+        if 1 + n_rules + n_rules * n_inputs <= FOLD_PRIMAL_RATIO * n:
             Q, Q_held_out = _tsk_design(M, Z, C), _tsk_design(M_held_out, Z_held_out, C)
             many_rows = len(y) >= BIG_ROWS
-            limits = (S4_TOL, S4_SLOW_BIG) if many_rows else (KLR_TOL, KLR_SLOW)
+            limits = (FOLD_TOL_BIG, FOLD_SLOW_BIG) if many_rows else (KLR_TOL, KLR_SLOW)
             theta = None if from_zero else np.append(fold.theta, np.zeros(n_rules * n_inputs))
             products = None
             for choice, lam in penalties:
@@ -296,15 +303,16 @@ class _SlopeSelector:
                     )
                 results[choice] = (loss, output)
             return results
-        # By rows. G and G_held_out are the products of the last section of ``_conclusions.py``.
-        weights = 1.0 / PEN0 + M @ M.T / alpha
-        weights_held_out = 1.0 / PEN0 + M_held_out @ M.T / alpha
-        slopes = _slope_gram(M, Z, M, Z, C)
-        slopes_held_out = _slope_gram(M_held_out, Z_held_out, M, Z, C)
+        # By rows (see the top of ``_conclusions.py``): G = G_weights + S S' / lam. Only the last
+        # term changes with the penalty.
+        G_weights = 1.0 / PEN0 + M @ M.T / alpha
+        G_weights_held_out = 1.0 / PEN0 + M_held_out @ M.T / alpha
+        SS = _slope_gram(M, Z, M, Z, C)
+        SS_held_out = _slope_gram(M_held_out, Z_held_out, M, Z, C)
         a = None
         for choice, lam in penalties:
-            a = _klr(weights + slopes / lam, y_train, a)
-            output = (weights_held_out + slopes_held_out / lam) @ a
+            a = _klr(G_weights + SS / lam, y_train, a)
+            output = (G_weights_held_out + SS_held_out / lam) @ a
             results[choice] = (_loss(self.cfg, y_held_out, output), output)
         return results
 
@@ -448,17 +456,17 @@ class _SlopeSelector:
                 M, Z = M_train[sample], Z_train[sample]
                 C = _centres(M, Z) if centred else None
                 alpha = self.penalty(self.ratio, size)
-                weights, weights_held_out = M @ M.T / alpha, M_held_out @ M.T / alpha
-                slopes = _slope_gram(M, Z, M, Z, C)
-                slopes_held_out = _slope_gram(M_held_out, Z_held_out, M, Z, C)
+                G_weights, G_weights_held_out = M @ M.T / alpha, M_held_out @ M.T / alpha
+                SS = _slope_gram(M, Z, M, Z, C)
+                SS_held_out = _slope_gram(M_held_out, Z_held_out, M, Z, C)
                 for place, ratio in enumerate(grid):
                     lam = self.penalty(ratio, size)
-                    solved = _dual_solve(weights + slopes / lam, y[train][sample], 0.0)
+                    solved = _dual_solve(G_weights + SS / lam, y[train][sample], 0.0)
                     if solved is None:
                         sample_losses[place] = np.inf
                         continue
                     a, b = solved
-                    output = (weights_held_out + slopes_held_out / lam) @ a + b
+                    output = (G_weights_held_out + SS_held_out / lam) @ a + b
                     sample_losses[place] += float(np.sum((y[held_out] - output) ** 2))
         highest = float(np.mean([len(fold.train) for fold in self.folds])) / n
         if not (np.all(np.isfinite(sample_losses)) and np.all(np.isfinite(losses))):

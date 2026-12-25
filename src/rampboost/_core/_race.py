@@ -9,8 +9,8 @@ loss would have fallen faster later on is lost.
 In regression, the losses that decide the stops are computed in float32. Once the race is over, the
 losses of all paths are computed again in float64.
 
-In classification, each loss needs a logistic fit. ``_FastRace`` computes it in float32, with a
-bound on its error. Every decision then has three outcomes: yes, no, or too close to call. In the
+In classification, each loss needs a logistic fit. ``_FastRace`` computes it in float32, with an
+estimate of its error. Every decision then has three outcomes: yes, no, or too close to call. In the
 last case, the losses that matter are computed again more precisely. If this does not settle it,
 ``_ClassificationRace`` takes over, with the same rules and float64. Both make the same choice.
 """
@@ -31,8 +31,8 @@ from ._config import (
     ES_TREND,
     ES_WIN,
     HATS_MAX,
-    MAX_COND,
-    REFINE_ROUNDS,
+    MIN_PLACES,
+    PRECISE_ROUNDS,
     SE_MULT,
     SELECT_TOL,
 )
@@ -101,7 +101,7 @@ def _regression_memory(training, settings):
     max_rules = training.cfg.max_rules
     n_conditions = {v: training.memberships[v].shape[1] for v in training.vocabularies}
     n_train = max(len(train) for train, _ in training.folds)
-    per_row = 4 * len(settings) * max_rules + (MAX_COND + 1) * sum(n_conditions.values())
+    per_row = 4 * len(settings) * max_rules + (MIN_PLACES + 1) * sum(n_conditions.values())
     beams = BEAM * max_rules * sum((depth - 1) * n_conditions[v] for v, depth in settings)
     return 8.0 * len(training.folds) * (n_train * per_row + beams)
 
@@ -468,9 +468,9 @@ class _ClassificationRace(_Race):
 
 
 class _FastRace(_ClassificationRace):
-    """The race for log losses in float32: ``errors`` bounds the error of each loss.
+    """The race for log losses in float32. ``errors`` holds the estimated error of each loss.
 
-    Decisions raise ``_Unsure`` when the bounds are too wide for a yes or a no. ``decide`` then
+    Decisions raise ``_Unsure`` when these errors are too large for a yes or a no. ``decide`` then
     computes the doubtful losses again, and asks again.
     """
 
@@ -490,7 +490,7 @@ class _FastRace(_ClassificationRace):
 
     def decide(self, question):
         """The answer of a function that may raise ``_Unsure``."""
-        for _ in range(REFINE_ROUNDS):
+        for _ in range(PRECISE_ROUNDS):
             try:
                 return question()
             except _Unsure as doubt:

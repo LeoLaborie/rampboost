@@ -1,12 +1,12 @@
-"""A smaller basis for the candidate conditions, and bounds computed in it.
+"""A smaller basis for the candidate conditions, and limits on the scores computed in it.
 
 The problem. The search multiplies its data by the memberships of every candidate condition (called
-a label here), a matrix Phi with one row per data row and one column per label. A column of the data
-with 11 candidate bounds gives 54 labels: 27 ramps, each in the versions ``high`` and ``low``. These
-54 columns are all sums of the same 10 unit ramps and of a constant.
+a label here), a matrix Phi with one row per data row and one column per label. With the fine ramps,
+a column of the data can give 54 labels: 27 ramps between 11 points, each in the versions ``high``
+and ``low``. These 54 columns are all weighted sums of the same 10 unit ramps and of a constant.
 
-A unit ramp (a "hat" in the names of this file) rises from 0 to 1 between two neighbouring bounds
-k_s and k_(s+1) of a column. The simple version:
+A unit ramp rises from 0 to 1 between two neighbouring points k_s and k_(s+1) of a column, and stays
+at 1 after that. (The names of this file call it a hat.) The simple version:
 
     H_0 = 1    and    H_s(x) = clip((x - k_s) / (k_(s+1) - k_s), 0, 1)
     high(a..b) = sum over s of c_s H_s    c_s = (k_(s+1) - k_s) / (b - a) between a and b, else 0
@@ -85,9 +85,9 @@ def _hat_design(X, P, specs_v):
     """Write the labels of one vocabulary as Phi = H C.
 
     ``P`` is Phi, and ``specs_v`` holds (column, kind, a, b, membership of a missing value) per
-    label. A column of the data gets unit ramps if it has at least 3 different bounds, fewer bounds
-    than labels, and at least ``HAT_DISTINCT`` different values. If H C differs from Phi by more
-    than 1e-9 somewhere in its labels, they keep their own columns.
+    label. A column of the data gets unit ramps if its labels have at least 3 different ramp ends,
+    fewer ends than labels, and if it has at least ``HAT_DISTINCT`` different values. If H C differs
+    from Phi by more than 1e-9 somewhere in its labels, they keep their own columns.
 
     Returns H, H in float32, C, and the tables of _hat_aux. ``labs`` is added to the tables: the
     labels of each column of the data.

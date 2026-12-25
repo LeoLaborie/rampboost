@@ -19,11 +19,11 @@ The costly part of a score is the explained part ||U'm||^2, where U' is the matr
 
     ||U'm||^2 = sum over the rows u of U' of (u'm)^2
 
-so the sum can be kept for each candidate, and only the new row is added. _IncProj does this. It
-serves from many rows on, where the caller also extends U' without computing it again. Below, U' is
-computed again at each step and its old rows change in their last digits. _CertProj then keeps the
-sums with an estimate of their error, and _certify checks that every choice holds for any scores
-within these errors. If not, the search computes exact products.
+so the sum can be kept for each candidate, and only the new row is added. _IncProj does this, for
+``_grow_many_rows`` in ``_greedy.py``, which also extends U' without computing it again. In
+``_grow``, U' is computed again at each step and its old rows change in their last digits. _CertProj
+then keeps the sums with an estimate of their error, and _certify checks that every choice holds for
+any scores within these errors. If not, the search computes the products again, without kept sums.
 
 ``tests/test_core_search.py`` checks that these searches find a rule with the same score as the
 plain search.
@@ -125,10 +125,12 @@ def _pick(idx, flat, L, beam, Phi, var_of, chosen, Z, vec=None, track=None):
     The place of the pair (b, l) is b L + l. ``chosen`` holds the rules of the model.
 
     ``vec`` = (memberships of the beam, memberships of the labels), one per row, allows to test
-    novelty by groups of candidates. The result is the same. ``track``, a list, receives the number
-    of candidates read and the place of the best one, or -1 without a best one. -2 means that the
-    numbers of the labels are too large for the grouped tests, and nothing can be said about the
-    reading.
+    novelty by groups of candidates. The result is the same.
+
+    ``track``, a list, receives the number of candidates read and the place of the best one, or -1
+    without a best one. The place is -2 if there are too many labels to write a set of them as one
+    64-bit integer. The candidates are then tested one by one, and ``track`` does not say how many
+    were read.
 
     Returns (next beam, best), where best is (score, labels, memberships) or None.
     """
@@ -260,11 +262,7 @@ def _exact_rows(bs, M, Ut, Phi32, nb):
     for b in bs:
         tiles.update(range(b * k1 // T, ((b + 1) * k1 - 1) // T + 1))
     rows = np.concatenate(
-        [
-            np.arange(t * T, t * T + T) if t * T < last else np.arange(last, R)
-            for t in sorted(tiles)
-            if t * T < last or t * T == last
-        ]
+        [np.arange(t * T, t * T + T) if t * T < last else np.arange(last, R) for t in sorted(tiles)]
     )
     U32 = (M.T[rows // k1] * Ut[rows % k1]).astype(np.float32)
     P = (U32 @ Phi32).astype(np.float64)
@@ -388,7 +386,8 @@ def _certify(idx, J, lo, hi, beam, L, Phi, var_of, Z, chosen, new_beam, lvl_best
     - change the order of the next beam, or enter it.
 
     The same set of conditions can come from several rules of the beam. Its true score is the same,
-    so its best bounds are used for all.
+    so the highest of its lower bounds holds for all. For the upper bound, the highest one is used
+    too, which is the careful choice.
 
     ``J`` is the number of candidates that _pick read. At the ``last`` level there is no next beam.
 

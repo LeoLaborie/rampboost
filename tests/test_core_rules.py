@@ -18,7 +18,7 @@ import pytest
 
 from rampboost._core._config import HIGH, LOW, MISSING, SHAPE
 from rampboost._core._labels import _build_labels, _cond_data, _cond_mu, _label_values
-from rampboost._core._rulebase import _compact, _compact_values
+from rampboost._core._rulebase import _merged_model, _merged_values
 
 # Conditions.
 
@@ -100,7 +100,7 @@ def test_training_and_prediction_use_the_same_memberships():
 
 def test_two_rules_on_one_column_become_one_shape():
     conditions = [(0, HIGH, 0.0, 1.0, 0.5), (0, HIGH, 1.0, 2.0, 0.25)]
-    merged, rules, weights, start = _compact(conditions, [(0,), (1,)], [1.0, 3.0], 10.0)
+    merged, rules, weights, start = _merged_model(conditions, [(0,), (1,)], [1.0, 3.0], 10.0)
     # The sum is 0 at x = 0, then 1 at x = 1, then 1 + 3 at x = 2. Missing: 1 x 0.5 + 3 x 0.25.
     [(column, kind, x, membership, if_missing)] = merged
     assert (column, kind, rules, start) == (0, SHAPE, [(0,)], 10.0)
@@ -110,7 +110,7 @@ def test_two_rules_on_one_column_become_one_shape():
 
 def test_the_starting_value_takes_the_lowest_point_of_a_sum_that_changes_sign():
     conditions = [(0, HIGH, 0.0, 1.0, 0.5), (0, HIGH, 1.0, 2.0, 0.5)]
-    merged, _, weights, start = _compact(conditions, [(0,), (1,)], [1.0, -3.0], 10.0)
+    merged, _, weights, start = _merged_model(conditions, [(0,), (1,)], [1.0, -3.0], 10.0)
     # The sum is 0, then 1, then 1 - 3 = -2: memberships must be positive, so 10 becomes 10 - 2.
     assert start == 8.0
     assert list(weights) == [3.0]
@@ -119,7 +119,7 @@ def test_the_starting_value_takes_the_lowest_point_of_a_sum_that_changes_sign():
 
 def test_a_condition_shared_by_two_rules_is_kept_as_it_is():
     conditions = [(0, LOW, 0.0, 1.0, 0.5), (1, HIGH, 0.0, 1.0, 0.5), (1, HIGH, 1.0, 2.0, 0.5)]
-    merged, rules, weights, _ = _compact(conditions, [(0, 1), (0, 2)], [2.0, 2.0], 0.0)
+    merged, rules, weights, _ = _merged_model(conditions, [(0, 1), (0, 2)], [2.0, 2.0], 0.0)
     assert list(weights) == [4.0]
     assert merged[0] == (0, LOW, 0.0, 1.0, 0.5)
     assert merged[1][:2] == (1, SHAPE)
@@ -129,7 +129,7 @@ def test_a_condition_shared_by_two_rules_is_kept_as_it_is():
 def test_rules_that_cancel_out_disappear():
     conditions = [(0, HIGH, 0.0, 1.0, 0.5), (0, LOW, 0.0, 1.0, 0.5), (1, HIGH, 0.0, 1.0, 0.5)]
     # high + low = 1 everywhere, so the first two rules only move the starting value.
-    _, rules, weights, start = _compact(conditions, [(0,), (1,), (2,)], [2.0, 2.0, 5.0], 1.0)
+    _, rules, weights, start = _merged_model(conditions, [(0,), (1,), (2,)], [2.0, 2.0, 5.0], 1.0)
     assert (len(rules), list(weights), start) == (1, [5.0], 3.0)
 
 
@@ -183,7 +183,7 @@ def merged_models():
     for seed in range(200):
         rng = np.random.default_rng(seed)
         conditions, rules, weights = random_model(rng)
-        merged = _compact(conditions, rules, weights, 0.3)
+        merged = _merged_model(conditions, rules, weights, 0.3)
         models.append((random_rows(rng), (conditions, rules, weights, 0.3), merged))
     return models
 
@@ -191,7 +191,7 @@ def merged_models():
 def test_merged_rules_predict_the_same(merged_models):
     for X, model, merged in merged_models:
         np.testing.assert_allclose(
-            _compact_values(X, *merged), predict(X, *model), rtol=0, atol=1e-12
+            _merged_values(X, *merged), predict(X, *model), rtol=0, atol=1e-12
         )
 
 

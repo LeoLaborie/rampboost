@@ -40,9 +40,9 @@ from ._config import (
     FINE,
     HIGH,
     LOW,
-    MAX_COND,
     MIN_COV_ABS,
     MIN_MISSING,
+    MIN_PLACES,
     MISSING,
     P_COARSE,
     P_FINE,
@@ -211,17 +211,17 @@ def _rule_matrix(Phi, rules):
 def _layout(rules, spec_of):
     """List the conditions of the rules, one after the other, whatever labels they share.
 
-    ``spec_of(l)`` is the label (column, kind, a, b, fill) at position l of a rule. Returns a
-    dictionary. With one entry per condition c:
+    A rule is a tuple of label numbers, and ``spec_of(l)`` gives the spec (column, kind, a, b, fill)
+    of label number l. Returns a dictionary. With one entry per condition c:
 
         var[c], kind[c], a[c], b[c]    its column, its kind and its ends
         rule[c], pos[c]                the rule it belongs to, and its place in this rule
 
     and slot[k, s], the condition at place s of rule k. All rules get the same number of places, at
-    least MAX_COND. An empty place holds the number of conditions, one more than the last one: the
+    least MIN_PLACES. An empty place holds the number of conditions, one more than the last one: the
     membership there is 1 (see ``_cond_design``).
     """
-    n_places = max([MAX_COND] + [len(rule) for rule in rules])
+    n_places = max([MIN_PLACES] + [len(rule) for rule in rules])
     slot = np.full((len(rules), n_places), -1, dtype=int)
     var, kind, a, b, rule_of, pos_of = ([], [], [], [], [], [])
     for k, rule in enumerate(rules):

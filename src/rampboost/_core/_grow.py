@@ -1,15 +1,18 @@
 """Grow lists of rules in faster ways, and swap the rules of a finished list.
 
-``_greedy.py`` explains what a path of rules is, and grows one in the plain way: search for the rule
-with the largest gain, add it, fit all weights again. In classification, this file has three
-shortcuts that find the same rules, up to rounding:
+A path is a list of rules, in the order in which the search found them. ``_greedy.py`` grows one in
+the plain way: search for the rule with the largest gain, add it, fit all weights again. In
+classification, this file has three shortcuts that find the same rules, up to rounding:
 
 - one search for several paths. The cross-validation grows paths with at most 1, 2 and 3 conditions
   in a rule. They often begin with the same rules. A search goes through all sizes, so the one for 3
   conditions also finds the best rule with at most 1 or 2. ``_DepthFamily`` makes the paths share
   their searches for as long as they agree;
-- one Cholesky factor for the search and for the fit that follows (``_refit_lag``), with many rows;
+- one Cholesky factor for the search and for the fit that follows (``_refit_lag``), with many rows
+  or little memory;
 - products in a smaller basis than the memberships of all candidates (see ``_hat.py``).
+
+``_grow_lean`` grows the same paths with less memory.
 
 In regression, ``_grow_inc`` makes a path longer.
 
@@ -22,7 +25,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from ._config import BIG_ROWS, MAX_SWAPS, SWAP_TOL, SWAP_TRY
-from ._greedy import _depths, _grow_many_rows, _Novelty, _start_novelty
+from ._greedy import _grow_many_rows, _Novelty, _start_novelty
 from ._hat import _HatInc
 from ._labels import _Ctx, _rule_matrix
 from ._linalg import _gs_add, _gs_basis, _spm, _ut, _ut_tri
@@ -53,7 +56,7 @@ class _PathState:
     basis: tuple | None  # basis of the memberships (see ``_hat_design``)
     basis_for_bound: tuple | None  # a larger one, only used to end a search early
     in_basis: bool  # whether all products of the search go through ``basis``
-    keep_factor: bool  # whether ``add`` uses the Cholesky factor of ``search``
+    keep_factor: bool  # with ``in_basis``: whether ``add`` uses the Cholesky factor of ``search``
     store: object  # None, or a function that gives the first k columns of Q in a shared table
     # The rules
     chosen: set
@@ -262,15 +265,12 @@ def _grow_lean(cfg, ctx, y, depth, kmax, alpha, hb, store):
 # ---- regression
 
 
-def _grow_inc(cfg, ctx, y, depth, kmax, alpha, start, depth2, switch):
-    """Make a path longer, in regression: the rules of ``start``, then new ones, up to ``kmax``.
+def _grow_inc(cfg, ctx, y, depths, alpha, start):
+    """Make a path longer, in regression: the rules of ``start``, then new ones, up to
+    ``len(depths)`` rules in all. Rule k has at most ``depths[k]`` conditions.
 
-    The rules have at most ``depth`` conditions, then ``depth2`` from rule number ``switch`` on
-    (counted from 0). This is ``_grow`` with the updates of ``_grow_many_rows``, for any number of
-    rows.
+    This is ``_grow`` with the updates of ``_grow_many_rows``, for any number of rows.
     """
-    n_first = kmax if switch is None else switch
-    depths = _depths(depth, n_first, depth2, kmax)
     return _grow_many_rows(cfg, ctx, y, depths, alpha, start, False, False)
 
 
@@ -321,7 +321,7 @@ def _swap(cfg, ctx, y, rules, depth, alpha, hb=None):
 
 
 def _weakest(cfg, Q, y, penalties, theta):
-    """The places of the ``SWAP_TRY`` rules whose loss would cost least, the cheapest first.
+    """The places of the ``SWAP_TRY`` rules that it costs least to remove, the cheapest first.
 
     If rule k leaves and the other weights are fitted again, the penalised loss goes up by
 

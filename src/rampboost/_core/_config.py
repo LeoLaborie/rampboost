@@ -1,16 +1,18 @@
 """Constants of the core, by subject, then the settings of one fit.
 
-The public classes set the fields of ``_Settings`` and leave the other values alone. Most values
-were chosen by experiment, not derived.
+The public classes set some fields of ``_Settings``. The other fields keep the values of the
+constants. Most values were chosen by experiment, not derived.
 
 Words used below and in the other modules:
 
 - condition: ``column is high(a..b)``, ``low(a..b)`` or ``missing``. Its membership says how much a
   row meets it, from 0 to 1. A rule multiplies the memberships of its conditions.
-- path: the rules of one search, in the order they were found.
+- path: a list of rules, in the order they were found. Each rule comes from its own search, which
+  knows the rules before it.
 - setting: a set of candidate conditions, and the largest number of conditions in a rule.
-- penalty ratio: a penalty divided by ``rows * v``, where v is 1 in regression, and p (1 - p) in
-  classification with p the share of class 1. The same ratio then suits any number of rows.
+- penalty ratio: a penalty divided by ``rows * row_curvature``. ``row_curvature`` is 1 in
+  regression, and p (1 - p) in classification, with p the share of class 1, kept between 0.01 and
+  0.99. The same ratio then suits any number of rows.
 - held-out loss: squared error, or log loss, on the rows that a fold leaves out of its training.
 """
 
@@ -35,7 +37,7 @@ P_COARSE = np.array([0.05, 0.25, 0.5, 0.75, 0.95])
 # "is missing" is a candidate if at least this many rows lack the value, and as many have it.
 MIN_MISSING = 5
 # Width of the tables that list the conditions of each rule. Longer rules widen them.
-MAX_COND = 3
+MIN_PLACES = 3
 
 # ---- Size of a model
 
@@ -75,9 +77,10 @@ PEN0 = 1e-6
 ALPHA_GEN = 0.005
 # Penalty ratios that the cross-validation compares.
 ALPHA_GRID = (0.0001, 0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3)
-# Classification: with more than WEAK_K rules, the WEAK_N smallest ratios are not tried.
-WEAK_N = 3
-WEAK_K = 10
+# Classification: the smallest ratios, this many of them, are only for models with few rules...
+SMALL_RATIOS = 3
+# ...at most this many.
+SMALL_RATIOS_MAX_RULES = 10
 # Most Newton steps in a logistic fit.
 MAX_NEWTON = 50
 
@@ -143,11 +146,12 @@ REFINE_WIN = 0.6
 # Smallest and largest half-width of a ramp, in standard deviations of its column.
 REFINE_WMIN = 0.005
 REFINE_WMAX = 5.0
-# Most evaluations of the loss, for each step allowed.
+# Most evaluations of the loss: this many times the largest number of steps, plus 5.
 REFINE_FUN_FACTOR = 3
 
 # ---- Linear formulas at the end of the rules
 
+# Whether classifiers can have them too.
 BINARY_SLOPES = True
 # Penalty ratios of the slopes that the cross-validation compares.
 SLOPE_GRID = (0.0001, 0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0)
@@ -182,12 +186,12 @@ GP_ON = True
 GP_PROTO = 100
 # They are not tried if STACK_RULES leaves room for fewer rules than this.
 GP_ROOM = 10
-# Most numbers in their linear formulas.
+# Most numbers to fit in all these rules together: each rule has a weight and one slope per column.
 GP_FEAT = 1500
 # Steps of the optimiser that sets the widths: on all rows, then in each fold from that result.
 GP_ITER = 100
 GP_FOLD_ITER = 15
-# The widths are learned on at most this many rows, the rules on 4 times as many.
+# The widths are learned on at most this many rows, the rules on at most 4 times as many.
 GP_NMAX = 1000
 # Prior of log(1 / width ** 2), for a width in standard deviations of the column. Its mean is one
 # of these numbers, minus log(number of columns). They are compared by cross-validation.
@@ -206,7 +210,7 @@ GP_WMAX = 0.5
 # ---- Merging rules on the same columns
 
 # The merged model is kept if its output F changes by at most this much, times 1 + max|F|.
-COMPACT_TOL = 1e-9
+MERGE_TOL = 1e-9
 
 # ---- Shortcuts for speed: settings that are far behind stop early
 
@@ -214,10 +218,11 @@ COMPACT_TOL = 1e-9
 ES_WIN = 10
 # ...has at least this many rules, and would stay above the bar even if it kept falling as fast.
 ES_KMIN = 20
-# The bar is one standard error above the best loss. In regression with several settings, it is
-# also at most this share above it...
+# The bar is one standard error above the best loss, and at least SELECT_TOL above it. Regression
+# with several settings has a second test, and either test can stop a setting. Its bar is at most
+# this share above the best loss, but at least SELECT_TOL...
 ES_CAP = 0.05
-# ...and the fastest fall over this many windows of ES_WIN rules is used.
+# ...and it counts the fastest fall over this many windows of ES_WIN rules.
 ES_TREND = 2
 # Most memory for this, in bytes: regression, then classification.
 ES_MEM_REG = 6e8
@@ -228,7 +233,7 @@ LEAN_MEM = 2.1e9
 LEAN_CAP = 32
 LEAN_TMP = 6.4e7
 # Rounds of more precise computation before a close call is decided without shortcuts.
-REFINE_ROUNDS = 6
+PRECISE_ROUNDS = 6
 
 # ---- Shortcuts for speed: many rows
 
@@ -243,23 +248,25 @@ BIG_REG_ROWS = TRANSFER_MAX_N
 HATS_MAX = 0.3
 # ...and only for columns with this many distinct values.
 HAT_DISTINCT = 30
-# With this many new rules or more, the rows where a candidate is 0 are left out, if they are more
-# than a fifth of the rows.
+# Regression: the products made for a rule of the beam are kept, and only the rules that joined the
+# model since then are counted. With this many of them or more, the rows where the rule of the beam
+# is 0 are left out, if they are more than a fifth of the rows.
 HAT_SUB = 8
 # Up to this share, the basis can still prove that no longer rule is good enough.
 BAR_REJ = 0.6
-# That proof avoids one more product, if the basis has at most this many numbers.
+# When the search itself goes through the basis, a similar proof avoids one more product, if the
+# basis has at most this many numbers (rows x columns).
 HQ_LOW_MAX = 500000
 
-# ---- Shortcuts for speed: float32 products with a bound on their error (regression)
+# ---- Shortcuts for speed: float32 products with an estimate of their error (regression)
 
-# Safety factor of the bound.
+# Safety factor of the estimate, which is not a proven bound.
 CERT_KAPPA = 40.0
 # Stored products are dropped once rounding may have moved them by this much.
 CERT_DRIFT = 1e-8
 # Not used with fewer columns in the model than this...
 CERT_KMIN = 32
-# ...nor while the bound fails to decide in more than this share of recent searches.
+# ...nor while the estimate has left a doubt in this share of its recent uses, or more.
 CERT_FAIL = 0.35
 
 # ---- Solvers: weights and slopes of a logistic model
@@ -267,29 +274,31 @@ CERT_FAIL = 0.35
 # They reuse one factorised Hessian for several steps. A step is judged by its decrement g'H^-1 g,
 # about twice the loss that is left to gain.
 
-# Most steps.
+# Most steps. In the folds, a fit with one unknown per column can take 4 times as many.
 KLR_ITER = 300
 # Stop once the decrement is below this value, times 1 + the loss.
 KLR_TOL = 1e-12
-# Below this value, times 1 + the loss, steps are taken without checking that the loss falls.
+# At this value or below, times 1 + the loss, steps with an old Hessian are taken without checking
+# that the loss falls (not in the folds, when there is one unknown per column).
 KLR_FLOOR = 1e-8
 # Compute a new Hessian if a step leaves more than this share of the decrement.
 KLR_SLOW = 0.5
 # Solve for the weights if there are at most this many per row, else for one number per row.
 PRIMAL_RATIO = 0.5
-# The same limit, in the folds.
-S4_PRIMAL = 1.0
+# The same limit in the folds, where the products of the columns serve for several penalties.
+FOLD_PRIMAL_RATIO = 1.0
 # KLR_SLOW in the folds, from BIG_ROWS rows on.
-S4_SLOW_BIG = 0.9
+FOLD_SLOW_BIG = 0.9
 # KLR_TOL in the folds, from BIG_ROWS rows on.
-S4_TOL = 1e-7
+FOLD_TOL_BIG = 1e-7
 
 # ---- Solvers: float32 factors in regression
 
 # Most corrections of a float32 solution before float64 is used.
 DUAL_REFINE = 8
 # Error assumed in a squared error from such a solution, as a share of it plus sum(prediction ** 2).
-S4_REL = 1e-9
+# This is a choice, not a proven bound.
+FLOAT32_MARGIN = 1e-9
 
 # ---- Solvers: logistic losses of a path, one more rule at a time
 
@@ -306,7 +315,7 @@ FAST_SLOW = 0.1
 # PATH_TOL in float32, then for a loss that must be computed again because of a close call.
 LOOSE_TOL = 1e-7
 FAST_TOL = 1e-13
-# Safety factor of the bound on the losses computed in float32.
+# Safety factor of the estimated error of the losses computed in float32.
 FAST_SAFE = 3.0
 # A step is not halved below this size.
 LS_MIN = 1e-6
@@ -341,10 +350,11 @@ class _Monitor:
 
 @dataclass(frozen=True)
 class _Settings:
-    """What one fit is allowed to do. The constants of the same names say what each field means."""
+    """What one fit is allowed to do. Most fields have the name of a constant, which says what they
+    mean."""
 
     task: str  # "regression" or "binary"
-    seed: int
+    seed: int  # of the folds and of the random samples of rows
     max_rules: int = MAX_RULES
     ext_rules: int = EXT_RULES  # no longer paths if it is not above max_rules
     stack_rules: int = STACK_RULES
@@ -359,5 +369,5 @@ class _Settings:
     min_cov_frac: float = MIN_COV_FRAC
     weak_f1: float = WEAK_F1  # 0: no classifier is weak
     ext_depth_max: int = EXT_DEPTH_MAX
-    merge_rules: bool = True
+    merge_rules: bool = True  # see ``_rulebase.py``
     monitor: _Monitor = field(default_factory=_Monitor)

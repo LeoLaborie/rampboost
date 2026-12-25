@@ -7,11 +7,12 @@ For given ends, the best weights theta come from ``_refit``. So the only unknown
 
     J(ends) = 1/n * minimum over theta of [ loss(y, Q theta) + penalty(theta) ]
 
-where Q, the design matrix, holds the memberships in the rules and depends on the ends. To minimise
-over one group of unknowns by formula and over the other by a gradient method is called variable
-projection (Golub and Pereyra, 1973). The gradient of J stays short. At the best theta, a small
-change of theta does not change the bracket, so theta can be held fixed. If c is a condition of
-rule k,
+where Q, the design matrix, holds the memberships in the rules and depends on the ends. To solve for
+one group of unknowns inside the objective, and to move only the other one by a gradient method, is
+called variable projection (Golub and Pereyra, 1973). In regression, the inner problem has a
+formula. In classification, it is a short Newton fit. The gradient of J stays short. At the best
+theta, a small change of theta does not change the bracket, so theta can be held fixed. If c is a
+condition of rule k,
 
     dJ/da_c = 1/n * sum over the rows of dloss/dF * theta_k * others * dm_c/da_c
 

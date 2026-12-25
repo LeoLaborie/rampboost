@@ -465,7 +465,7 @@ def test_every_step_adds_the_best_rule_in_classification(monkeypatch, little_mem
 def test_every_step_adds_the_best_rule_when_a_regression_path_is_continued():
     problem = make_problem("regression", missing=True)
     start = [(0,), (1,)]
-    rules = _grow_inc(problem.cfg, problem.context, problem.y, 3, 10, problem.alpha, start, 3, None)
+    rules = _grow_inc(problem.cfg, problem.context, problem.y, [3] * 10, problem.alpha, start)
     assert (rules[:2], len(rules)) == (start, 10)
     assert_best_at_every_step(problem, rules, n_given=2)
 

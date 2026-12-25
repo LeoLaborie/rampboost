@@ -6,9 +6,14 @@ A plain rule k adds m_k(x) w_k to the output for a row x, where m_k(x) is its me
     m_k(x) (w_k + v_k1 (z_1(x) - C_k1) + v_k2 (z_2(x) - C_k2) + ...)
 
 The inputs z_j are the columns of the data, brought to a common scale, or their ranks. They are the
-same for all rules. The slopes v_kj say how the output changes with z_j where the rule applies. C_kj
-is 0, or the mean of z_j over the rows of the rule. Rules with such conclusions are called TSK
-rules, for Takagi, Sugeno and Kang: hence the ``tsk`` in some names.
+same for all rules. The slopes v_kj say how the output changes with z_j where the rule applies.
+Rules with such conclusions are called TSK rules, for Takagi, Sugeno and Kang: hence the ``tsk`` in
+some names.
+
+C_kj is 0, or the mean of z_j over the rows, weighted by their memberships in rule k. Without a
+penalty on the weights, both give the same outputs, because w_k can make up for the difference. With
+one, they do not: where the mean is not 0, a slope that is not centred also moves the level of the
+rule.
 
 Once the conditions of the rules are known, the output is linear in all the unknowns, F = Q theta:
 
@@ -22,15 +27,17 @@ below: M holds the memberships (rows x rules), Z the inputs (rows x inputs), C t
 inputs), S the last block of Q, and P = diag(penalties).
 
 Two ways to solve the same problem. K rules and d inputs make p = 1 + K + K d columns, which is
-often more than the n rows. The best theta is a combination of the rows of Q, so it can be found
-with one unknown per column or with one unknown per row (the primal and the dual forms):
+often more than the n rows. The best theta is always P^-1 Q'a, for a vector a with one number per
+row. So it can be found with one unknown per column or with one unknown per row (the primal and the
+dual forms). In regression:
 
     by columns    theta = (Q'Q + P)^-1 Q'y                           a system of p equations
     by rows       theta = P^-1 Q'a,  a = (G + I)^-1 y,               a system of n equations
                   G = Q P^-1 Q' = 1 / PEN0 + M M' / alpha + S S' / lam
 
 G is called a kernel matrix. ``_slope_gram`` computes S S' without S. For new rows, the output is
-F = G_new a, where G_new has the products between the new rows and the training rows.
+F = G_new a, where G_new has the products between the new rows and the training rows. In
+classification, there is no such formula for theta or a: Newton's method finds them, in either form.
 
 ``tests/test_core_ridge.py`` compares the solutions by columns and by rows with each other, and with
 textbook formulas.
@@ -208,8 +215,9 @@ def _intercept(u, v, pen0):
 
 def _dual_solve(Kt, y, pen0):
     """The unknowns a and the intercept b for the products ``Kt`` of the training rows, which are
-    overwritten. With ``pen0`` = 0, the intercept is free. None if a number is not finite or if
-    rounding makes the system impossible to solve."""
+    overwritten. With ``pen0`` = 0, the intercept is free. None if rounding makes the system
+    impossible to solve. A number that is not finite can give results that are not finite either:
+    the callers check them."""
     Kt[np.diag_indices_from(Kt)] += 1.0
     factor, info = dpotrf(Kt, lower=1, clean=0, overwrite_a=1)
     if info != 0:
@@ -284,16 +292,16 @@ def _press(Kt, y):
 # ---- regression, held-out losses of a fold
 
 
-def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast=False):
+def _formula_losses(cfg, X, y, fold, design, form, choices, ratio, row_curvature, fast=False):
     """Fit the weights and the slopes on the training rows of a fold, for several penalties.
 
     - ``fold``: the training rows and the held-out rows;
     - ``design``: the memberships of the training rows and of the held-out rows in the rules of this
       fold, then ``_z_stats`` and ``_rank_stats`` of its training rows;
     - ``form``: what the slopes multiply (see ``_slope_inputs``), and whether it is centred;
-    - ``cols``: the choices to compute. Choice c has the penalty ratio ``slope_grid[c - 1]``;
-    - ``alpha_ratio``: the penalty ratio of the weights. A ratio times the number of training rows
-      and ``h0`` gives a penalty.
+    - ``choices``: those to compute. Choice c has the penalty ratio ``slope_grid[c - 1]``;
+    - ``ratio``: the penalty ratio of the weights. A ratio times the number of training rows and
+      ``row_curvature`` gives a penalty.
 
     Returns {choice: (loss, outputs)} for the held-out rows.
 
@@ -306,7 +314,9 @@ def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast=False)
     n_rules = M_train.shape[1]
     n_inputs = X.shape[1] * (2 if inputs == BOTH else 1)
     if 1 + n_rules + n_rules * n_inputs > len(train):
-        results = _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast)
+        results = _formula_losses_by_rows(
+            cfg, X, y, fold, design, form, choices, ratio, row_curvature, fast
+        )
         if all(np.isfinite(loss) for loss, _ in results.values()):
             return results
     Z_train = _slope_inputs(X[train], inputs, zstats, rstats)
@@ -316,10 +326,10 @@ def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast=False)
     Q_held_out = _tsk_design(M_held_out, Z_held_out, C)
     products = Q_train.T @ Q_train
     with_target = Q_train.T @ y[train]
-    alpha = alpha_ratio * len(train) * h0
+    alpha = ratio * len(train) * row_curvature
     results = {}
-    for choice in cols:
-        lam = cfg.slope_grid[choice - 1] * len(train) * h0
+    for choice in choices:
+        lam = cfg.slope_grid[choice - 1] * len(train) * row_curvature
         penalties = _tsk_pen(n_rules, n_inputs, alpha, lam)
         theta = _ridge_chol(products, with_target, penalties) if fast else None
         if theta is None:
@@ -329,15 +339,17 @@ def _tsk_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast=False)
     return results
 
 
-def _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast=False):
-    """``_tsk_exact`` with one unknown per row. The loss is infinite for a choice that fails."""
+def _formula_losses_by_rows(
+    cfg, X, y, fold, design, form, choices, ratio, row_curvature, fast=False
+):
+    """``_formula_losses`` with one unknown per row. A choice that fails has an infinite loss."""
     train, held_out = fold
     M_train, M_held_out, zstats, rstats = design
     inputs, centred = form
     Z_train = _slope_inputs(X[train], inputs, zstats, rstats)
     Z_held_out = _slope_inputs(X[held_out], inputs, zstats, rstats)
     C = _centres(M_train, Z_train) if centred else None
-    alpha = alpha_ratio * len(train) * h0
+    alpha = ratio * len(train) * row_curvature
     products = M_train @ M_train.T
     slopes = _slope_gram(M_train, Z_train, M_train, Z_train, C, products)
     products_held_out = M_held_out @ M_train.T
@@ -345,8 +357,8 @@ def _dual_exact(cfg, X, y, fold, design, form, cols, alpha_ratio, h0, fast=False
     products /= alpha
     products_held_out /= alpha
     results = {}
-    for choice in cols:
-        lam = cfg.slope_grid[choice - 1] * len(train) * h0
+    for choice in choices:
+        lam = cfg.slope_grid[choice - 1] * len(train) * row_curvature
         G_held_out = products_held_out + slopes_held_out / lam
         output = _dual_fast(products + slopes / lam, y[train], G_held_out, PEN0) if fast else None
         if output is None:
@@ -393,7 +405,8 @@ class _ByColumns:
         return _penalised_logloss(self.y, F, self.penalties, theta)
 
     def factorise(self, p):
-        """The Cholesky factor of the Hessian, or None if rounding makes this impossible."""
+        """The Cholesky factor of the Hessian. If rounding makes this impossible, a little is added
+        to its diagonal, which changes the steps but not the minimum. None if this fails too."""
         weighted = self.Q * np.sqrt(np.maximum(p * (1.0 - p), 1e-12))[:, None]
         A = weighted.T @ weighted
         A[np.diag_indices_from(A)] += self.penalties
@@ -411,7 +424,8 @@ class _ByColumns:
 
 
 class _ByColumnsFloat32(_ByColumns):
-    """``_ByColumns`` with Hessians in float32, which is faster.
+    """``_ByColumns`` with the products Q'HQ in float32, which is faster. If the Hessian cannot be
+    factorised, they are computed again in float64.
 
     ``products`` is the matrix Q'HQ of the last Hessian. The Hessian for other penalties P can start
     from it: H is not the right one any more, but it is close.
@@ -464,7 +478,8 @@ class _ByRows:
         return _logloss_sum(self.y, F) + 0.5 * float(a @ F)
 
     def factorise(self, p):
-        """R, and the Cholesky factor of I + R G R. None if rounding makes this impossible."""
+        """R, and the Cholesky factor of I + R G R. If rounding makes this impossible, a little is
+        added to the diagonal, as in ``_ByColumns``. None if this fails too."""
         roots = np.sqrt(np.maximum(p * (1.0 - p), 1e-12))
         A = roots[:, None] * self.G * roots[None, :]
         A[np.diag_indices_from(A)] += 1.0
@@ -515,11 +530,13 @@ def _minimise(
 ):
     """The unknowns that minimise the loss of ``problem``, from a first guess.
 
-    A step ends the search if its decrement is at most ``tolerance``, times 1 + the loss. The
-    Hessian is computed again if a step leaves more than a share ``slow`` of the decrement, or if it
-    does not lower the loss. Steps are halved only right after a new Hessian: an old one can point
-    the wrong way. Below ``unchecked``, times 1 + the loss, the loss is not compared any more,
-    because rounding hides its fall.
+    The search ends when the decrement is at most ``tolerance``, times 1 + the loss. The Hessian is
+    computed again if a step leaves more than a share ``slow`` of the decrement, or if it raises the
+    loss. Steps are halved only right after a new Hessian: with an old one, a step that raises the
+    loss is the sign that a new Hessian is needed.
+
+    With an old Hessian and a decrement of at most ``unchecked``, times 1 + the loss, the step is
+    taken without comparing the losses, because rounding can hide a fall that small.
 
     ``factor`` is a factorised Hessian to start with, even if it is not quite the right one.
     """
@@ -560,15 +577,15 @@ def _minimise(
 def _primal(n, p):
     """Whether to solve by columns and not by rows, for n rows and p columns.
 
-    A step costs about p^2 n + p^3 / 3 operations by columns and n^3 / 3 by rows. These numbers are
-    equal for p = 0.53 n.
+    A new Hessian costs about p^2 n + p^3 / 3 operations by columns and n^3 / 3 by rows. These
+    numbers are equal for p = 0.53 n, and ``PRIMAL_RATIO`` is close to it.
     """
     return p <= PRIMAL_RATIO * n
 
 
 def _plr(Q, y, pen, th0=None):
-    """The unknowns theta, one per column of Q, for the penalties ``pen``. ``th0`` is a first
-    guess."""
+    """Penalised logistic regression by columns: the unknowns theta, for the design Q and the
+    penalties ``pen``. ``th0`` is a first guess."""
     theta = np.zeros(Q.shape[1]) if th0 is None else np.array(th0, dtype=np.float64)
     return _minimise(_ByColumns(Q, y, pen), theta)
 
@@ -596,13 +613,15 @@ def _plr_b(Q, y, pen, th0, Gw, Qv, yv, tol=KLR_TOL, slow=KLR_SLOW):
 
 
 def _klr(Kt, y, a0=None):
-    """The unknowns a, one per row, for the products ``Kt`` = Q P^-1 Q'. ``a0`` is a first guess."""
+    """Kernel logistic regression, which is the same model by rows: the unknowns a, for the products
+    ``Kt`` = Q P^-1 Q'. ``a0`` is a first guess."""
     a = np.zeros(y.size) if a0 is None else np.array(a0, dtype=np.float64)
     return _minimise(_ByRows(Kt, y), a)
 
 
 def _klr_exact(Kt, y):
-    """``_klr`` for the final model: Newton's method, with a new Hessian at each step.
+    """``_klr`` for the final model, closer to the minimum: Newton's method, with a new Hessian at
+    each step.
 
     The new unknowns are written as in algorithm 3.1 of Rasmussen and Williams (see ``_ByRows``):
 

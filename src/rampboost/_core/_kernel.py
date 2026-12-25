@@ -1,7 +1,7 @@
 """Prototype rules: a Gaussian process written as fuzzy rules.
 
-In regression, full mode can add a second model, which predicts a row from the training rows that
-look like it. This file fits it. ``_model.py`` then chooses its share in the prediction.
+In regression, full mode can also add a model that predicts a row from the training rows that look
+like it. This file fits it. ``_model.py`` then chooses its share in the prediction.
 
 The Gaussian process (Rasmussen and Williams, 2006). The columns are centred and divided by their
 standard deviation: z. The target is too: t. The similarity of two rows is
@@ -26,8 +26,8 @@ derivative by u_j is (x_j - u_j) m(x). A weight c_0 on m and a weight c_j on eac
 that is a rule which ends with a linear formula: IF x is near u THEN c_0 + sum of c_j (x_j - u_j).
 
 With every training row as a prototype, the sum of these rules is the prediction of the process.
-Fewer are enough: ``_gp_select`` takes the rows that the others explain least, one by one. The
-weights c then minimise
+Fewer are enough: ``_gp_select`` adds, one by one, the row that the prototypes chosen so far explain
+least. The weights c then minimise
 
     |t - Phi c|^2 + noise / signal * c'G c
 
@@ -280,11 +280,12 @@ def _gp_fit(X, y, st, m_max, theta0, iters, seed, prior, monitor):
     """Fit the process on (X, y) and write it as at most ``m_max`` prototype rules.
 
     ``st`` comes from ``_gp_stats``. ``theta0`` is where the search for the parameters starts (None:
-    a fixed point) and ``iters`` its number of iterations. The prior on log w_j is centred on
-    ``prior`` - log d, because a distance is a sum over the d columns. With many rows, the
-    parameters are learned on GP_NMAX rows drawn at random, and the rules on 4 times as many.
+    a fixed point) and ``iters`` its largest number of iterations. The prior on log w_j is centred
+    on ``prior`` - log d, because a distance is a sum over the d columns. With many rows, the
+    parameters are learned on GP_NMAX rows drawn at random, and the rules on at most 4 times as
+    many.
 
-    Returns None if there is nothing to learn from, or a dictionary:
+    Returns None if there is nothing to learn from or if a computation fails, else a dictionary:
 
         st       as given
         act      which of the usable columns are kept

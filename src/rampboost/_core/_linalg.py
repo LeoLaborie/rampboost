@@ -8,7 +8,7 @@ holds the ridge penalties. Two questions come back at every step of a fit:
 - how much of a new column q the columns of Q already explain. The search subtracts this number from
   the squared length of q, so that a rule gets no credit for repeating the others.
 
-The simple version:
+The simple version (a prime means transposed: Q' is Q with rows and columns exchanged):
 
     A = Q'HQ + D                     one row and one column per weight
     w = A^-1 c                       ridge weights (regression: c = Q'y)
@@ -21,7 +21,7 @@ Why there is more than this: these systems are solved thousands of times, so som
 LAPACK directly, or solve in float32 and then correct the result in float64. The others say what
 happens when A is singular, or nearly.
 
-``tests/test_core_ridge.py`` compares these functions with the formulas above.
+``tests/test_core_ridge.py`` compares the main functions with the formulas above.
 """
 
 import functools
@@ -32,7 +32,7 @@ from scipy.linalg import cho_factor, cho_solve, solve_triangular
 from scipy.linalg.blas import dtrsm
 from scipy.linalg.lapack import dgesv, dtrtrs, spotrf, spotrs
 
-from ._config import BIG_ROWS, DUAL_REFINE, S4_REL
+from ._config import BIG_ROWS, DUAL_REFINE, FLOAT32_MARGIN
 
 
 def _solve1(H, g):
@@ -53,8 +53,10 @@ def _solve1(H, g):
 def _solve_lt(Lc, B):
     """Solve Lc X = B for a table B with one row per row of Lc. X is stored row by row.
 
-    Lc is triangular, but the solver is the general one of np.linalg.solve. _ut_tri uses a
-    triangular solver instead: faster, and equal up to rounding.
+    Lc is triangular, but the solver is the general one of np.linalg.solve. A triangular solver, as
+    in _ut_tri, is faster and gives the same solution up to rounding. But the last digits of the
+    scores would change, and with them, sometimes, the choice between two rules that are almost
+    equal.
     """
     x, info = dgesv(Lc, B)[2:]
     if info != 0 or math.isnan(float(np.add.reduce(x, axis=None))):
@@ -122,7 +124,8 @@ def _gs_add(E, r, m):
 
 
 def _gs_basis(Q):
-    """Orthonormal rows that span the columns of Q. A sum of earlier columns adds no row."""
+    """Orthonormal rows that span the columns of Q. A column that is a combination of earlier ones
+    adds no row."""
     E = np.empty((Q.shape[1], Q.shape[0]))
     r = 0
     for j in range(Q.shape[1]):
@@ -164,14 +167,14 @@ def _ridge_chol(G, c, pen):
         return None
 
 
-def _s4_err(r, fv):
+def _float32_margin(r, fv):
     """Margin for a held-out loss r that comes from an approximate solution.
 
-    ``fv`` holds the held-out predictions. The margin is ``S4_REL`` * (|r| + ||fv||^2). It is a
-    choice, not a proven bound. A comparison closer than this margin is made again with exact
-    solutions.
+    ``fv`` holds the held-out predictions. The margin is ``FLOAT32_MARGIN`` * (|r| + ||fv||^2). It
+    is a choice, not a proven bound. A comparison closer than this margin is made again with
+    solutions in float64.
     """
-    return S4_REL * (abs(r) + float(fv @ fv))
+    return FLOAT32_MARGIN * (abs(r) + float(fv @ fv))
 
 
 def _sorted_t(C):
@@ -195,7 +198,8 @@ def _gemm_tile():
     float32 product instead of all. T depends on the BLAS and on the processor, so it is found by
     trial, on three random products of different sizes.
 
-    None if no size works, as with several threads. The search then skips this shortcut.
+    None if no size works, as with several threads. The search then skips this shortcut. T is found
+    again in each fit, because the number of threads can change between two fits.
     """
     rng = np.random.default_rng(0)
     for T in (12, 8, 16, 4, 24, 6):
@@ -231,11 +235,7 @@ def _ut_tri(Q, h, pen, keep=False, QT=None):
             return solve_triangular(Lc, hQT, lower=True, check_finite=False)
         return x
     hQ = Q * h[:, None]
-    A = Q.T @ hQ + np.diag(pen)
-    try:
-        Lc = np.linalg.cholesky(A)
-    except np.linalg.LinAlgError:
-        Lc = np.linalg.cholesky(A + np.eye(len(pen)) * (1e-08 * np.trace(A) + 1e-10))
+    Lc = _chol_ut(Q.T @ hQ + np.diag(pen), pen)
     if Q.shape[0] >= BIG_ROWS:
         Ut = (Lc, hQ)
     else:

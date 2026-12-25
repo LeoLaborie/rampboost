@@ -24,7 +24,8 @@ Main names:
 - Z: the values of z(x), rows x inputs;
 - C: rules x inputs. Slopes can apply to z(x) - C[k] instead of z(x), which changes what the penalty
   on the slopes means;
-- penalty: what multiplies the squares of the weights in the loss.
+- penalty: what multiplies the squares of the weights in what the fit minimises. In classification,
+  half of it does (see ``_loss.py``).
 """
 
 import math
@@ -51,7 +52,6 @@ from ._config import (
     ALPHA_GRID,
     BIG_REG_ROWS,
     BIG_ROWS,
-    COMPACT_TOL,
     GP_FOLD_ITER,
     GP_ITER,
     GP_NMAX,
@@ -64,6 +64,7 @@ from ._config import (
     LOG_CLIP,
     LOG_TOL,
     LOG_WIN,
+    MERGE_TOL,
     MISSING,
     NUMERICAL_ERRORS,
     PEN0,
@@ -82,7 +83,7 @@ from ._loss import _bias0, _f1_threshold, _penalties, _refit
 from ._paths import _extend
 from ._race import _cross_validate
 from ._refine import _refine_path, _refined_loss
-from ._rulebase import _compact, _compact_values
+from ._rulebase import _merged_model, _merged_values
 from ._slopes import _SlopeSelector
 from ._training import _Choices, _Training
 from ._validation import _folds, _heldout_loss, _oof_pipeline
@@ -96,14 +97,19 @@ class _RuleBooster:
     - ``specs_``: the conditions, as ``(column, kind, a, b, membership of a missing value)``;
     - ``rules_``: the rules, as tuples of places in ``specs_``;
     - ``bias_``, ``weights_``, ``slopes_``: b, w and v. ``slopes_`` is None without formulas;
-    - ``form_``, ``zstats_``, ``rstats_``: how to compute z(x);
+    - ``form_``, ``zstats_``, ``rstats_``: how to compute z(x). ``centred_``: whether the slopes
+      were fitted on z(x) - C[k];
     - ``c_labels_``, ``c_rules_``, ``c_weights_``, ``c_bias_``: the same F with fewer rules, once
       the rules on the same columns are merged. None if this does not apply;
     - ``threshold_``: predict class 1 if F(x) is at least this value;
-    - ``log_target_``: whether the exponential part is used. ``log_model_`` is F2, ``log_factor_``
-      is c, ``add_weight_`` is a, and F2(x) is kept between ``log_lo_`` and ``log_hi_``;
+    - ``log_target_``: whether the exponential part is used. ``log_mode_`` is "log" if it replaces F
+      and "stack" if it is added to F. ``log_model_`` is F2, ``log_factor_`` is c, ``add_weight_``
+      is a, and F2(x) is kept between ``log_lo_`` and ``log_hi_``;
     - ``gp_``: the Gaussian process G or None, and ``gp_w_ = (s, t)``;
-    - ``n_rules_``: the number of rules of all parts together.
+    - ``n_rules_``: the number of rules of all parts together. A constant model has one rule, with a
+      weight of 0;
+    - ``alpha_ratio_``, ``slope_ratio_``: the penalty ratios of the weights and of the slopes that
+      the cross-validation chose. Predictions do not need them.
     """
 
     def __init__(self, cfg):
@@ -124,7 +130,7 @@ class _RuleBooster:
         self.centred_ = False
         self.zstats_ = None
         self.rstats_ = None
-        # Exponential part. Its mode is "log" (it replaces F) or "stack" (it is added to F).
+        # Exponential part
         self.log_target_ = False
         self.log_model_ = None
         self.log_mode_ = "log"
@@ -378,7 +384,7 @@ class _RuleBooster:
         if rules and choices.swaps:
             rules = _swap(cfg, context, y, rules, choices.late_depth, penalty, hb=basis)
         if not rules:
-            # The condition that varies most with the target
+            # The condition with the largest covariance with the target, in absolute value
             covariances = (y - y.mean()) @ (memberships - memberships.mean(axis=0))
             rules = [(int(np.argmax(np.abs(covariances))),)]
         if choices.refine_steps > 0:
@@ -393,7 +399,11 @@ class _RuleBooster:
 
     def _move_ends(self, training, choices, rules, penalty):
         """Move the ends of the ramps, for the chosen number of steps. Each condition of each rule
-        moves on its own. Return Q, or None if there is nothing to move or if this fails."""
+        moves on its own. A rule whose membership becomes the same for all rows is dropped.
+
+        Return Q, or None if there is nothing to move, if no rule is left, or if a number is not
+        finite. If the optimiser itself fails, the ends stay where they were.
+        """
         X, y = training.X, training.y
         layout = training.layout(choices.vocabulary, rules)
         if not np.any(layout["kind"] != MISSING):
@@ -425,6 +435,8 @@ class _RuleBooster:
         y = training.y
         n_rows = len(y)
         if formulas.choose_again:
+            # The same penalty as in the folds, not the same ratio: ``_slope_factor`` starts there
+            # too.
             n_rows = float(np.mean([len(train) for train, _ in training.folds]))
         penalty = choices.ratio * training.curvature(n_rows)
         theta = None
@@ -491,7 +503,8 @@ class _RuleBooster:
         return weights
 
     def _fit_logistic_by_rows(self, M, Z, C, y, penalty, slope_penalty):
-        """Logistic regression with one unknown per row, for more columns than rows.
+        """Logistic regression with one unknown per row. It is faster than with one unknown per
+        column once there are more columns than about half the number of rows (see ``_primal``).
 
         With D the matrix of columns, P their penalties and K = D P^-1 D', the best unknowns a
         give the outputs K a and the weights P^-1 D'a.
@@ -506,9 +519,10 @@ class _RuleBooster:
     def _slope_factor(self, training, formulas, M, Z, C, penalty):
         """What to multiply the chosen penalty ratio of the slopes by, on all rows.
 
-        It is 1, except after longer paths. Then, factors are tried from n_fold / n (the same
-        penalty as in the folds) down to ``formulas.lowest_factor``. The best one has
-        the lowest leave-one-out error.
+        It is 1, except after longer paths on at most ``TRANSFER_MAX_N`` rows. There, a penalty
+        chosen on the rows of a fold can be too strong for all rows. So factors are tried from
+        n_fold / n (the same penalty as in the folds) down to ``formulas.lowest_factor``. The best
+        one has the lowest leave-one-out error.
         """
         if not formulas.choose_again:
             return 1.0
@@ -533,17 +547,16 @@ class _RuleBooster:
         it has fewer rules and gives the same outputs on the training rows, up to rounding."""
         if not self.cfg.merge_rules or self.slopes_ is not None or self.n_rules_ < 2:
             return
-        merged = _compact(self.specs_, self.rules_, self.weights_, self.bias_)
+        merged = _merged_model(self.specs_, self.rules_, self.weights_, self.bias_)
         if merged is None or not len(merged[1]) < self.n_rules_:
             return
         before = self.decision_function(X)
-        after = _compact_values(X, *merged)
-        limit = COMPACT_TOL * (1.0 + float(np.max(np.abs(before))))
+        after = _merged_values(X, *merged)
+        limit = MERGE_TOL * (1.0 + float(np.max(np.abs(before))))
         if not np.all(np.isfinite(after)) or not float(np.max(np.abs(after - before))) <= limit:
             return
-        if self.task == "binary" and np.any(
-            (after >= self.threshold_) != (before >= self.threshold_)
-        ):
+        threshold = self.threshold_
+        if self.task == "binary" and np.any((after >= threshold) != (before >= threshold)):
             return
         self.c_labels_, self.c_rules_, self.c_weights_, self.c_bias_ = merged
         self.n_rules_ = len(self.c_rules_)
@@ -609,7 +622,11 @@ class _RuleBooster:
         """Try a Gaussian process G, written as prototype rules (see ``_kernel.py``).
 
         The prediction becomes s R(x) + t G(x). The weights s and t are positive or zero, and give
-        the lowest squared error on the held-out rows. t is at most ``GP_WMAX``.
+        the lowest squared error on the held-out rows. If t is above ``GP_WMAX``, it is cut to this
+        value, and s is computed again.
+
+        G is not used if there is room for fewer than ``GP_ROOM`` rules, or if its own squared error
+        is above ``GP_TRIM`` times that of R.
         """
         most = min(GP_PROTO, self.cfg.stack_rules - self.n_rules_)
         if most < GP_ROOM:
@@ -643,9 +660,13 @@ class _RuleBooster:
         Return the lowest squared error on the held-out rows, with the prototype rules and their
         held-out outputs, or None in place of these two if nothing works.
 
-        In a fold, the widths start from those learned on all rows. With at most ``GP_NMAX`` rows,
-        they are learned again there, for a few steps, and priors with an error above ``limit``
-        are given up.
+        In a fold, the widths start from those learned on all rows, so they have seen the held-out
+        rows: the error can be a little too low. With at most ``GP_NMAX`` rows, a few more steps on
+        the training rows of the fold correct a part of this. With more rows, the widths stay as
+        they are, and only the prototypes and their weights are fitted in the fold.
+
+        When steps are taken, a prior is given up as soon as its error is above ``limit``, or above
+        the lowest one so far.
         """
         cfg = self.cfg
         stats = _gp_stats(X)
@@ -699,7 +720,7 @@ class _RuleBooster:
         """F(x) for each row."""
         X = np.asarray(X, dtype=np.float64)
         if self.c_labels_ is not None:
-            return _compact_values(X, self.c_labels_, self.c_rules_, self.c_weights_, self.c_bias_)
+            return _merged_values(X, self.c_labels_, self.c_rules_, self.c_weights_, self.c_bias_)
         Z = None
         if self.slopes_ is not None:
             Z = _slope_inputs(X, self.form_, self.zstats_, self.rstats_)

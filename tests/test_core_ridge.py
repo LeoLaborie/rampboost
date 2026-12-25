@@ -32,13 +32,13 @@ from rampboost._core import _trackers as trackers_module
 from rampboost._core._conclusions import (
     _dual_fast,
     _dual_ridge_coef,
+    _formula_losses,
     _klr,
     _klr_exact,
     _plr,
     _plr_b,
     _press,
     _rank_stats,
-    _tsk_exact,
     _z_stats,
 )
 from rampboost._core._config import ALPHA_GRID, PEN0, RAW, _Settings
@@ -115,12 +115,12 @@ def test_dual_coefficients_equal_primal_coefficients(n_rows, n_rules, n_features
 @pytest.mark.parametrize("centred", [False, True])
 @pytest.mark.parametrize(("n_rows", "n_rules", "n_features"), SHAPES)
 def test_held_out_loss_of_linear_rules(n_rows, n_rules, n_features, centred):
-    """``_tsk_exact`` chooses the form itself, from the numbers of rows and columns."""
+    """``_formula_losses`` chooses the form itself, from the numbers of rows and columns."""
     M, X, _, y = linear_rules(n_rows + 20, n_rules, n_features, centred)
     train, test = np.arange(n_rows), np.arange(n_rows, n_rows + 20)
     cfg = _Settings(task="regression", seed=0)
     design = (M[train], M[test], _z_stats(X[train]), _rank_stats(X[train]))
-    result = _tsk_exact(cfg, X, y, (train, test), design, (RAW, centred), [5], 0.01, 1.0)
+    result = _formula_losses(cfg, X, y, (train, test), design, (RAW, centred), [5], 0.01, 1.0)
 
     # Features are kept inside the training range and standardised. Column 5 of the table of losses
     # is the fifth penalty of the slopes, 0.01 per row. The weights have the same penalty here.
@@ -346,7 +346,7 @@ def test_fit_with_more_slopes_than_rows_is_the_same_without_the_dual_form(monkey
 
     # Both failures are allowed: the primal form then takes over.
     monkeypatch.setattr(model_module, "_dual_ridge_coef", no_coefficients)
-    monkeypatch.setattr(conclusions_module, "_dual_exact", no_losses)
+    monkeypatch.setattr(conclusions_module, "_formula_losses_by_rows", no_losses)
     primal = RampBoostRegressor(max_rules=6).fit(X, y)
     assert set(skipped) == {"all rows", "fold"}
     assert_same_predictions(model, primal, X)

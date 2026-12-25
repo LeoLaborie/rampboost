@@ -20,10 +20,12 @@ penalty of a rule. The simple version:
         best = best_s   if score(best_s) > (1 + ``DEPTH_PEN``) score(best)
                                            + (s - size of best) ``DEPTH_CHI2`` noise
 
-What the score means. In regression it is the exact drop of ||y - F||^2 + penalties when the rule
-joins and all weights are fitted again. In classification it is twice the drop promised by the
-quadratic approximation of the log loss, which is close to the real drop but not equal to it. The
-last term of the denominator, the explained part, is what the current rules already explain of m.
+What the score means. It is the gain of a rule, the word used in ``_config.py`` and ``_greedy.py``,
+not the output F of the model for a row. In regression it is the exact drop of ||y - F||^2 +
+penalties when the rule joins and all weights are fitted again. In classification it is twice the
+drop promised by the quadratic approximation of the log loss, which is close to the real drop but
+not equal to it. The last term of the denominator, the explained part, is what the current rules
+already explain of m.
 
 The caller can pass other errors as g. Regression models that grow past 100 rules can use
 leave-one-row-out errors (the error on each row, for weights fitted without it). The score is then
@@ -33,11 +35,12 @@ Why a margin for longer rules. ``DEPTH_CHI2`` is 2 log(``BEAM``), and ``noise`` 
 score of a condition that has nothing to do with the target. The beam gives about ``BEAM`` times
 more candidates of size 2 than of size 1, so the luckiest of them scores higher for no good reason.
 
-Why a fast version. The explained part m'HQ A^-1 Q'Hm = ||U'm||^2, with U' from _ut, needs one
-product with all labels per rule of the beam and per column of Q. With tens of rules in the model it
-takes most of the time. Four ways to spend less:
+Why a fast version. The explained part m'HQ A^-1 Q'Hm = ||U'm||^2, with the matrix U' of _ut in
+``_linalg.py``, needs one product with all labels per rule of the beam and per column of Q. With
+tens of rules in the model it takes most of the time. Four ways to spend less:
 
-- float32 products, from size 2 on;
+- float32 products for the explained parts, from size 2 on. With many rows, _search_hb also has them
+  at size 1, and for most other products from size 2 on. _search_hinc stays in float64;
 - regression: sums kept from one search to the next (``cert``, ``inc``, and _search_hinc);
 - a smaller basis for the labels, see ``_hat.py`` (``hb``, _search_hb and _search_hinc);
 - classification: at the last size, stop if a bound proves that no candidate passes the margin.
@@ -99,7 +102,7 @@ def _search(
     h,
     Ut,
     Z,
-    phi,
+    noise,
     alpha,
     depth,
     min_cov,
@@ -123,7 +126,7 @@ def _search(
         g, h                errors and row weights
         Ut                  the matrix U' of _ut, for the explained parts
         Z                   orthonormal basis of the constant and of the rules of the model, by rows
-        phi                 the noise of the margin for longer rules
+        noise               average score of a condition that has nothing to do with the target
         alpha, depth        ridge penalty of a rule, largest number of conditions
         min_cov, max_cov    limits for the sum of the memberships of a rule
         chosen              the rules of the model, as tuples of labels
@@ -160,7 +163,7 @@ def _search(
         num = (g @ Phi) ** 2
         p1 = np.einsum("kl,kl->l", P, P)
     else:
-        Hb, Hb32, Cs = hb
+        Hb, Hb32, _ = hb
         P = _spm(Ut @ Hb, haux["CT"])
         num = _spv(g @ Hb, haux["CT"]) ** 2
         p1 = np.einsum("kl,kl->l", P, P)
@@ -188,8 +191,7 @@ def _search(
         best, beam, b_lo, b_hi = one
     if levels is not None:
         levels.append(best)
-    U = Ut.T
-    k1 = U.shape[1]
+    k1 = Ut.shape[0]
     # Each level adds one condition to the rules of the beam.
     for level in range(2, depth + 1):
         if not beam:
@@ -200,17 +202,13 @@ def _search(
         )
         bar = 0.0
         if last:
-            bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * phi
+            bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * noise
         if cert is None and inc is None and (L > 1) and (hb is None or hb[0].shape[1] > 1):
             MT = np.array([b[1] for b in beam])
             M = MT.T
             W = MT * MT * h
             # At the last level in the basis, m'Hm waits: _hq_low may be enough.
-            hq = (
-                None
-                if last and hb is not None and (haux is not None) and (hb[0].size <= HQ_LOW_MAX)
-                else W @ Phi2
-            )
+            hq = None if last and hb is not None and (hb[0].size <= HQ_LOW_MAX) else W @ Phi2
         else:
             MT = None
             M = np.column_stack([b[1] for b in beam])
@@ -328,10 +326,12 @@ def _search(
                     # Exact scores: compare them. Otherwise the margin must be passed, or missed,
                     # for every score between the bounds.
                     if l_lo == l_hi and b_lo == b_hi:
-                        bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * phi
+                        bar = (
+                            best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * noise
+                        )
                         up = lvl_best[0] > bar
                     else:
-                        add = (level - best_level) * DEPTH_CHI2 * phi
+                        add = (level - best_level) * DEPTH_CHI2 * noise
                         bar_lo = b_lo * (1.0 + DEPTH_PEN) + add
                         bar_hi = b_hi * (1.0 + DEPTH_PEN) + add
                         if l_lo > bar_hi * (1.0 + 1e-12):
@@ -344,8 +344,6 @@ def _search(
                         best, b_lo, b_hi = (lvl_best, l_lo, l_hi)
                         best_level = level
             beam = new_beam
-            if levels is not None:
-                levels.append(best)
             continue
         if inc is not None:
             num = ((M * g[:, None]).T @ Phi) ** 2
@@ -362,7 +360,7 @@ def _search(
             else:
                 num = _spm(Mg @ Hb, haux["CT"]) ** 2
             del Mg
-            if MT is not None and hb is not None and (haux is not None):
+            if MT is not None and hb is not None:
                 cov = None
                 bad = _cov_bad(MT, Hb, haux, min_cov, max_cov, Phi)
             else:
@@ -383,7 +381,7 @@ def _search(
                 Pm = (UM @ Phi32).astype(np.float64).reshape(nb, k1, L)
             else:
                 Rh = (UM @ Hb32).astype(np.float64)
-                if last and haux is not None:
+                if last:
                     if _bar_hat(
                         Rh,
                         nb,
@@ -422,7 +420,7 @@ def _search(
                 best = lvl_best
                 best_level = level
             else:
-                bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * phi
+                bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * noise
                 if lvl_best[0] > bar:
                     best = lvl_best
                     best_level = level
@@ -446,7 +444,7 @@ def _search_hb(
     h,
     Ut,
     Z,
-    phi,
+    noise,
     alpha,
     depth,
     min_cov,
@@ -460,14 +458,17 @@ def _search_hb(
     """_search with every product in the basis ``hb`` of the labels.
 
     The explained parts come from small matrices, one per column of the data (_hat_proj), and the
-    squares and the sums of memberships from the tables of _hat_aux. ``Phi2`` can be None.
+    squares and the sums of memberships from the tables of _hat_aux. ``Phi2`` can be None, and
+    ``Phi32`` is not used.
 
-    From ``BIG_ROWS`` rows on, the products are in float32 and skip the rows where the rule of the
-    beam is 0. ``Ut`` can then be the pair (Lc, hQ) of _ut_tri. Since U' = Lc^-1 hQ', the products
-    are made with hQ', and Lc is solved at the end, on fewer columns.
+    From size 2 on, the products for the explained parts are in float32. From ``BIG_ROWS`` rows on,
+    this starts at size 1, and from size 2 on the other products are in float32 too, except a part
+    of the squares. They then skip the rows where the rule of the beam is 0. ``Ut`` can then be the
+    pair (Lc, hQ) of _ut_tri. Since U' = Lc^-1 hQ', the products are made with hQ', and Lc is solved
+    at the end, on fewer columns.
     """
     n, L = Phi.shape
-    Hb, Hb32, Cs, aux = hb
+    Hb, Hb32, _, aux = hb
     big = n >= BIG_ROWS
     if big:
         if isinstance(Ut, tuple):
@@ -580,7 +581,7 @@ def _search_hb(
         score[_var_mask(beam, var_of)] = -np.inf
         flat = score.ravel()
         if bar_skip and level == depth and (best is not None):
-            bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * phi
+            bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * noise
             # No candidate passes the margin: the best rule stays as it is.
             if flat.max() <= bar:
                 if levels is not None:
@@ -595,7 +596,7 @@ def _search_hb(
                 best = lvl_best
                 best_level = level
             else:
-                bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * phi
+                bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * noise
                 if lvl_best[0] > bar:
                     best = lvl_best
                     best_level = level
@@ -613,7 +614,7 @@ def _search_hinc(
     g,
     Ut,
     Z,
-    phi,
+    noise,
     alpha,
     depth,
     min_cov,
@@ -626,7 +627,8 @@ def _search_hinc(
     """_search for a regression with many rows, in the basis of the labels.
 
     ``hinc`` is a _HatInc: it holds the basis, and the explained parts from one search to the next.
-    ``p1`` is the explained part of every single label, computed here if None.
+    ``p1`` is the explained part of every single label, computed here if None. ``Phi2`` is not used:
+    ``hinc`` holds the sums of the squares.
     """
     n, L = Phi.shape
     Hb, _, Cs, aux = hinc.hb
@@ -693,7 +695,7 @@ def _search_hinc(
                 best = lvl_best
                 best_level = level
             else:
-                bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * phi
+                bar = best[0] * (1.0 + DEPTH_PEN) + (level - best_level) * DEPTH_CHI2 * noise
                 if lvl_best[0] > bar:
                     best = lvl_best
                     best_level = level

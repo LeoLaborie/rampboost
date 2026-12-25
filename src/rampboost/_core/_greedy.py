@@ -175,7 +175,7 @@ def _new_rules(cfg, ctx, y, depths, alpha, start=(), leave_one_out=False, track_
         theta = np.append(theta, np.zeros(len(start)))
         theta = _refit(cfg, Q, y, _penalties(Q.shape[1], alpha), theta)
     novelty = _start_novelty(ctx, span.basis(), start) if track_novelty else None
-    # Regression: keep the float32 products of earlier steps, with a bound on their error.
+    # Regression: keep the float32 products of earlier steps, with an estimate of their error.
     shortcut = {"cert": _CertProj(Phi32, Phi2)} if regression else {"bar_skip": True}
     for depth in depths[len(start) :]:
         g, h = _gh(cfg, y, Q @ theta)
@@ -189,7 +189,7 @@ def _new_rules(cfg, ctx, y, depths, alpha, start=(), leave_one_out=False, track_
         novel = novelty.mask() if track_novelty else None
         try:
             best = _search(*arguments, novel=novel, **shortcut)
-        except _CertFail:  # the bound was too wide to be sure of the best rule
+        except _CertFail:  # the estimate was too wide to be sure of the best rule
             best = _search(*arguments, novel=novel)
         if best is None or not best[0] > 1e-12:
             return

@@ -26,6 +26,9 @@ If the shift is not 0, it becomes one more rule, made of the context alone (or a
 intercept, if there is no context). Merging rules this way does not change the predictions, except
 for rounding errors.
 
+This is done in full mode only, and only if no rule ends with a linear formula. With
+``compact=True``, the rules stay as they were found: a single ramp is easier to read than a shape.
+
 A ``shape`` label is a tuple (column, SHAPE, corners, memberships at the corners, membership of a
 missing value). It is constant beyond the first and the last corner. The other labels are those of
 ``_labels.py``.
@@ -90,7 +93,7 @@ def _flat(lo, hi):
 # ---- the merge
 
 
-def _compact(specs, rules, weights, bias):
+def _merged_model(specs, rules, weights, bias):
     """Merge the rules of a model as long as two of them differ only by a condition on one column.
 
     The model is a list of labels ``specs``, the rules (tuples of positions in this list), their
@@ -219,9 +222,9 @@ def _merge_columns(terms, bias, labs):
 # ---- predictions
 
 
-def _compact_values(X, labels, rules, weights, bias):
+def _merged_values(X, labels, rules, weights, bias):
     """Scores of the rows of X: bias + sum over the rules of weight * product of memberships. The
-    arguments after X are what ``_compact`` returns."""
+    arguments after X are what ``_merged_model`` returns."""
     memberships = {}
     F = np.full(X.shape[0], bias)
     for rule, weight in zip(rules, weights):

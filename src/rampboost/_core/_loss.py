@@ -5,6 +5,7 @@ Once the rules are chosen, a model is linear. The score of row i is
     F_i = b + sum over the rules k of w_k * (membership of row i in rule k)
 
 or F = Q theta, where Q has a column of ones and one column per rule, and theta = (b, w_1, w_2...).
+Rules that end with a linear formula have more columns: see ``_conclusions.py``.
 
     regression        F is the prediction                 loss = sum of (y - F)^2
     classification    p = 1 / (1 + exp(-F)) is the        loss = sum of log(1 + exp(F)) - y F
@@ -103,12 +104,13 @@ def _gh(cfg, y, F):
 
 
 def _dispersion(cfg, g):
-    """The score that a useless rule gets by chance, on average.
+    """The gain that a useless rule gets by chance, on average.
 
-    The search ranks the rules by (q'g)^2 / (q'Hq + ...), where q holds the memberships in a rule
-    and H = diag(h). If g is pure noise, the mean of this score is the variance of the noise in
-    regression, estimated here by the mean of g^2, and 1 in classification. The search uses this
-    unit to ask more of long rules, which have more chances to look good by luck.
+    The search ranks the rules by their gain, (q'g)^2 / (q'Hq + ...), where q holds the memberships
+    in a rule and H = diag(h). (``_search.py`` calls it the score of a rule. It is not the score F
+    of a row.) If g is pure noise, the mean gain is about the variance of the noise in regression,
+    estimated here by the mean of g^2, and about 1 in classification. The search uses this unit to
+    ask more of long rules, which have more chances to look good by luck.
     """
     if cfg.task == "regression":
         return float(np.mean(g * g))
@@ -135,8 +137,9 @@ def _refit(cfg, Q, y, pen, theta0, QT=None):
 
         theta <- theta - (Q'HQ + D)^-1 (Q'(p - y) + D theta),    H = diag(p (1 - p))
 
-    The step is cut in half as long as it makes the objective larger. ``QT`` is Q transposed, as a
-    C-ordered array, if the caller has it already.
+    The step is cut in half as long as it makes the objective larger. If the matrix is singular,
+    only its diagonal is used for the step. ``QT`` is Q transposed, as a C-ordered array, if the
+    caller has it already.
     """
     if cfg.task == "regression":
         return np.linalg.solve(Q.T @ Q + np.diag(pen), Q.T @ y)
