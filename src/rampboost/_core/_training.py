@@ -11,7 +11,7 @@ from ._validation import _path_losses
 
 
 class _Training:
-    """The rows, the folds and the candidate conditions of one fit.
+    """The rows, the folds and the candidate conditions of one fit (labels, in ``_labels.py``).
 
     ``conditions`` lists the candidates of both vocabularies, each one as ``(column, kind, a, b,
     membership of a missing value)``. The other tables have one entry per vocabulary v, for its

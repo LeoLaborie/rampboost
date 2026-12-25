@@ -78,12 +78,12 @@ from ._config import (
     REFINE_WIN,
     _counted,
 )
-from ._greedy import _depths, _grow, _weight_penalties
+from ._greedy import _depths, _grow
 from ._grow import _grow_steps, _swap
 from ._kernel import _gp_fit, _gp_stats, _gp_values
 from ._labels import _cond_data, _cond_design, _cond_mu, _label_values, _rule_matrix
 from ._linalg import _gemm_tile, _ridge_solve
-from ._loss import _bias0, _f1_threshold, _refit
+from ._loss import _bias0, _f1_threshold, _penalties, _refit
 from ._paths import _extend
 from ._race import _cross_validate
 from ._refine import _refine_path, _refined_loss
@@ -273,7 +273,7 @@ class _RuleBooster:
         for done, (fold, layout) in enumerate(layouts.items()):
             train, held_out = training.folds[fold]
             alpha = choices.ratio * len(train) * training.row_curvature
-            penalties = _weight_penalties(len(choices.fold_rules[fold]) + 1, alpha)
+            penalties = _penalties(len(choices.fold_rules[fold]) + 1, alpha)
             # Skip the checks that can no longer win enough folds.
             most_wins = (wins + (len(layouts) - done)) / len(layouts)
             useful = [True, *(not share < REFINE_WIN for share in most_wins)]
@@ -329,7 +329,8 @@ class _RuleBooster:
         )
 
     def _choose_formulas(self, training, choices):
-        """Choose whether the rules get slopes, on which inputs, and their penalty."""
+        """Choose whether the rules get slopes, on which inputs, and their penalty. For a weak
+        classifier that gets slopes, this also chooses the threshold again."""
         return _Formulas(
             *_SlopeSelector(self).run(
                 training.memberships[choices.vocabulary],
@@ -476,7 +477,7 @@ class _RuleBooster:
         layout = training.layout(choices.vocabulary, rules)
         if not np.any(layout["kind"] != MISSING):
             return None
-        penalties = _weight_penalties(len(rules) + 1, penalty)
+        penalties = _penalties(len(rules) + 1, penalty)
         a, b = _refine_path(self.cfg, X, y, layout, penalties, (choices.refine_steps,))[0]
         values, observed = _cond_data(X, layout["var"])
         memberships, fill = _cond_mu(values, observed, layout["kind"], a, b)
@@ -511,7 +512,7 @@ class _RuleBooster:
         if theta is None:
             start = np.zeros(Q.shape[1])
             start[0] = _bias0(self.cfg, y)
-            theta = _refit(self.cfg, Q, y, _weight_penalties(Q.shape[1], penalty), start)
+            theta = _refit(self.cfg, Q, y, _penalties(Q.shape[1], penalty), start)
         self.bias_ = float(theta[0])
         self.weights_ = np.array(theta[1:], dtype=np.float64)
         self.n_rules_ = len(self.rules_)

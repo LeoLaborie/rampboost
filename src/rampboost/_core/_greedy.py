@@ -33,19 +33,12 @@ import numpy as np
 from scipy.linalg import solve_triangular
 
 from ._candidates import _CertFail, _CertProj, _IncProj
-from ._config import LEV_MAX, LEV_POWER, NOVELTY_MIN, PEN0
+from ._config import LEV_MAX, LEV_POWER, NOVELTY_MIN
 from ._hat import _HatInc
 from ._labels import _Ctx, _rule_matrix
 from ._linalg import _gs_add, _ut
-from ._loss import _bias0, _dispersion, _gh, _refit
+from ._loss import _bias0, _dispersion, _gh, _penalties, _refit
 from ._search import _search, _search_hinc
-
-
-def _weight_penalties(n_weights, alpha):
-    """The penalty of each weight: almost none for the intercept, alpha for the rules."""
-    penalties = np.full(n_weights, alpha)
-    penalties[0] = PEN0
-    return penalties
 
 
 class _Span:
@@ -161,13 +154,13 @@ def _new_rules(cfg, ctx, y, depths, alpha, start=(), leave_one_out=False, track_
         for column in Q.T[1:]:
             span.add(column)
         theta = np.append(theta, np.zeros(len(start)))
-        theta = _refit(cfg, Q, y, _weight_penalties(Q.shape[1], alpha), theta)
+        theta = _refit(cfg, Q, y, _penalties(Q.shape[1], alpha), theta)
     novelty = _Novelty(ctx, span, start) if track_novelty else None
     # Regression: keep the float32 products of earlier steps, with a bound on their error.
     shortcut = {"cert": _CertProj(Phi32, Phi2)} if regression else {"bar_skip": True}
     for depth in depths[len(start) :]:
         g, h = _gh(cfg, y, Q @ theta)
-        Ut = _ut(Q, h, _weight_penalties(Q.shape[1], alpha))
+        Ut = _ut(Q, h, _penalties(Q.shape[1], alpha))
         if leave_one_out and regression:
             g = _leave_one_out(g, Ut)
         candidates = (Phi, Phi2, Phi32, cov1, var_of)
@@ -187,7 +180,7 @@ def _new_rules(cfg, ctx, y, depths, alpha, start=(), leave_one_out=False, track_
         vector = span.add(memberships)
         if track_novelty:
             novelty.add(rule, vector)
-        penalties = _weight_penalties(Q.shape[1], alpha)
+        penalties = _penalties(Q.shape[1], alpha)
         theta = _refit(cfg, Q, y, penalties, np.append(theta, 0.0))
         yield rule
 
@@ -211,7 +204,7 @@ def _grow_many_rows(cfg, ctx, y, depths, alpha, start, leave_one_out, track_nove
         Q = np.column_stack([Q, _rule_matrix(Phi, rules)])
     size = Q.shape[1]
     try:
-        factor = np.linalg.cholesky(Q.T @ Q + np.diag(_weight_penalties(size, alpha)))
+        factor = np.linalg.cholesky(Q.T @ Q + np.diag(_penalties(size, alpha)))
     except np.linalg.LinAlgError:
         return _grow(cfg, ctx, y, depths, alpha, rules, leave_one_out, track_novelty)
     capacity = size + max(len(depths) - len(rules), 0)
