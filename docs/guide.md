@@ -264,12 +264,12 @@ for name, params in [("without groups", None), ("with groups", {"groups": patien
         return_estimator=True,
     )
     rules = [model.n_rules_ for model in result["estimator"]]
-    print(f"{name}: {rules} rules, R2 on new patients {result['test_score'].mean():.2f}")
+    print(f"{name}: {rules} rules, R2 on new patients {result['test_score'].mean():.1f}")
 ```
 
 ```
-without groups: [10, 10, 10] rules, R2 on new patients 0.72
-with groups: [2, 3, 3] rules, R2 on new patients 0.81
+without groups: [10, 10, 10] rules, R2 on new patients 0.7
+with groups: [2, 3, 3] rules, R2 on new patients 0.8
 ```
 
 `GridSearchCV.fit(X, y, groups=...)` uses the groups for its own splits and does not pass them on to the model. For that, scikit-learn needs metadata routing:
