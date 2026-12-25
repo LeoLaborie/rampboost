@@ -22,7 +22,8 @@ _limiter = None
 def blas_threads(n):
     """Run the block with at most n BLAS threads. None changes nothing.
 
-    When calls overlap, the limit of the first one applies to all.
+    The limit never raises the current setting: with scipy 1.15, giving OpenBLAS more threads than
+    it started with crashes Python. When calls overlap, the limit of the first one applies to all.
     """
     global _active_calls, _limiter
     if n is None:
@@ -31,7 +32,9 @@ def blas_threads(n):
     with _lock:
         if _active_calls == 0:
             _free_openblas()
-            _limiter = _controller().limit(limits=int(n), user_api="blas")
+            libraries = _controller().select(user_api="blas").lib_controllers
+            limit = min([int(n), *(library.num_threads for library in libraries)])
+            _limiter = _controller().limit(limits=limit, user_api="blas")
         _active_calls += 1
     try:
         with _accelerate_single_thread(n == 1):

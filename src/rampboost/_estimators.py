@@ -268,10 +268,10 @@ class RampBoostRegressor(RegressorMixin, _BaseRampBoost):
         row order give the same model, with the same settings, library versions and
         machine. None gives a new seed at each call to ``fit``.
     n_threads : int or None, default=1
-        Number of threads for the linear algebra libraries during ``fit`` and
-        ``predict``. None leaves their current setting. More threads are rarely faster
-        on small data. On macOS with Apple Accelerate, 1 needs macOS 15 or later, and
-        larger values let Accelerate decide.
+        Largest number of threads for the linear algebra libraries during ``fit`` and
+        ``predict``. It can lower their current setting, not raise it. None leaves it as
+        it is. More threads are rarely faster on small data. On macOS with Apple
+        Accelerate, 1 needs macOS 15 or later, and larger values let Accelerate decide.
     verbose : int, default=0
         If not 0, print progress lines during ``fit``. Results do not change.
 
@@ -394,10 +394,10 @@ class RampBoostClassifier(ClassifierMixin, _BaseRampBoost):
         row order give the same model, with the same settings, library versions and
         machine. None gives a new seed at each call to ``fit``.
     n_threads : int or None, default=1
-        Number of threads for the linear algebra libraries during ``fit`` and
-        ``predict``. None leaves their current setting. More threads are rarely faster
-        on small data. On macOS with Apple Accelerate, 1 needs macOS 15 or later, and
-        larger values let Accelerate decide.
+        Largest number of threads for the linear algebra libraries during ``fit`` and
+        ``predict``. It can lower their current setting, not raise it. None leaves it as
+        it is. More threads are rarely faster on small data. On macOS with Apple
+        Accelerate, 1 needs macOS 15 or later, and larger values let Accelerate decide.
     verbose : int, default=0
         If not 0, print progress lines during ``fit``. Results do not change.
 
