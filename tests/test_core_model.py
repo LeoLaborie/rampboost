@@ -79,6 +79,15 @@ def test_noisy_classes_get_a_larger_penalty_than_the_smallest_one():
     assert model._model.alpha_ratio_ > ALPHA_GRID[0]
 
 
+def test_class_1_needs_a_score_above_the_threshold():
+    X = np.arange(40.0)[:, None]
+    model = RampBoostClassifier(compact=True).fit(X, X[:, 0] > 20)
+    core = model._model
+    scores = core.decision_function(X)
+    core.threshold_ = scores[30]
+    np.testing.assert_array_equal(core.predict(X), scores > scores[30])
+
+
 def memberships(core, X):
     columns = {
         label: _label_values(X[:, spec[0]], *spec[1:]) for label, spec in enumerate(core.specs_)

@@ -101,7 +101,7 @@ class _RuleBooster:
       were fitted on z(x) - C[k];
     - ``c_labels_``, ``c_rules_``, ``c_weights_``, ``c_bias_``: the same F with fewer rules, once
       the rules on the same columns are merged. None if this does not apply;
-    - ``threshold_``: predict class 1 if F(x) is at least this value;
+    - ``threshold_``: predict class 1 if F(x) is above this value;
     - ``log_target_``: whether the exponential part is used. ``log_mode_`` is "log" if it replaces F
       and "stack" if it is added to F. ``log_model_`` is F2, ``log_factor_`` is c, ``add_weight_``
       is a, and F2(x) is kept between ``log_lo_`` and ``log_hi_``;
@@ -556,7 +556,7 @@ class _RuleBooster:
         if not np.all(np.isfinite(after)) or not float(np.max(np.abs(after - before))) <= limit:
             return
         threshold = self.threshold_
-        if self.task == "binary" and np.any((after >= threshold) != (before >= threshold)):
+        if self.task == "binary" and np.any((after > threshold) != (before > threshold)):
             return
         self.c_labels_, self.c_rules_, self.c_weights_, self.c_bias_ = merged
         self.n_rules_ = len(self.c_rules_)
@@ -750,7 +750,7 @@ class _RuleBooster:
         F = self.decision_function(X)
         if self.task == "regression":
             return F
-        return (F >= self.threshold_).astype(int)
+        return (F > self.threshold_).astype(int)
 
     def predict(self, X):
         """The prediction for each row: a number, or class 0 or 1."""
