@@ -916,10 +916,12 @@ class BeamFuzzyRuleBoosting:
         self.c_labels_ = None
         specs, Phi, members = _build_labels(X)
         vocabs = [v for v in VOCABS if members[v].size > 0]
-        if not vocabs:
+        # The mean of a constant target is rounded: the residuals are noise, not exact zeros.
+        constant = self.task == 'regression' and bool(np.all(y == y[0]))
+        if constant or not vocabs:
             self.specs_ = [(0, HIGH, 0.0, 1.0, 0.5)]
             self.rules_ = [(0,)]
-            self.bias_ = _bias0(self.cfg, y)
+            self.bias_ = float(y[0]) if constant else _bias0(self.cfg, y)
             self.weights_ = np.zeros(1)
             self.n_rules_ = 1
             self.max_conditions_ = 1

@@ -663,9 +663,9 @@ def _two_classes(y):
 
 def _warn_about_scale(y):
     """The core uses a few absolute tolerances: very unusual scales give poor models."""
-    spread, mean = float(np.std(y)), float(np.mean(y))
-    if spread == 0:
+    if np.all(y == y[0]):
         return
+    spread, mean = float(np.std(y)), float(np.mean(y))
     if not 1e-4 <= spread <= 1e8:
         problem = f"a standard deviation of {spread:.2g}"
     elif abs(mean) > 1e5 * spread:
