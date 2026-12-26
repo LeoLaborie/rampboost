@@ -1,5 +1,7 @@
 # rampboost
 
+[![PyPI](https://img.shields.io/pypi/v/rampboost)](https://pypi.org/project/rampboost/) [![CI](https://github.com/LeoLaborie/rampboost/actions/workflows/ci.yml/badge.svg)](https://github.com/LeoLaborie/rampboost/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/LeoLaborie/rampboost/blob/main/LICENSE)
+
 Boosted fuzzy IF-THEN rules for tabular data: regression and binary classification, on CPU, with a scikit-learn API. A fuzzy rule can apply in part: its conditions go gradually from 0 to 1 instead of switching at a cut-off.
 
 ```

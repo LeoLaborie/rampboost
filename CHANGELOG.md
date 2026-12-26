@@ -8,7 +8,7 @@ under "Changed models". A saved model is only supported with the version that cr
 
 ## [Unreleased]
 
-## [0.1.0] - 2027-01-01
+## [0.1.0] - 2026-12-26
 
 First public release.
 
