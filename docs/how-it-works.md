@@ -11,6 +11,8 @@ F(x) = b + sum of m_k(x) * w_k
 `b` is a constant and `w_k` is the number of points of rule k. `m_k(x)`, the membership, says how much row x meets the conditions of the rule, from 0 to 1:
 
 - one condition is a ramp: `high(s..e)` is `clip((x - s) / (e - s), 0, 1)`, and `low(s..e)` is 1 minus that;
+- a missing value counts as the average membership of the training rows;
+- if a column has missing values, a condition can also be `is missing`, worth 1 or 0;
 - several conditions are multiplied.
 
 In regression, `F(x)` is the prediction. In classification, the probability of the second class is `1 / (1 + exp(-F(x)))`.
@@ -39,7 +41,7 @@ Each new rule changes what the others should say, so all weights are fitted agai
 
 ## Choose the number of rules
 
-`fit` repeats the search inside a cross-validation, for 6 settings (coarse or fine ramps, at most 1, 2 or 3 conditions) and 8 strengths of the penalty. It keeps the smallest number of rules whose held-out error is within 1% of the lowest. For a classifier, the margin is one standard error instead if the held-out F1 score of the second class is below 0.8. Swapping the two classes can therefore change the number of rules. Then it searches again on all rows with these choices.
+`fit` repeats the search inside a cross-validation, for 6 settings (coarse or fine ramps, at most 1, 2 or 3 conditions) and 8 strengths of the penalty. It keeps the smallest number of rules whose held-out error is within 1% of the lowest. For a classifier, the margin is one standard error, if that is more than 1%, when the held-out F1 score of the second class is below 0.8. Swapping the two classes can therefore change the number of rules. Then it searches again on all rows with these choices.
 
 ## Improve the rules
 
@@ -55,7 +57,7 @@ Compact mode stops here.
 The first three additions are kept only if they lower the held-out error by a set margin.
 
 - Linear formulas: a rule can add `w_k + sum of v_kj * z_j` instead of `w_k`, where the `z_j` are the columns, their ranks, or both. Rules that end with a linear formula come from Takagi and Sugeno [5]; Sugeno and Kang [6] studied how to choose the structure of such a model. Fitting the weights by least squares while a gradient method moves the conditions is also the idea of ANFIS [7].
-- Longer models, in regression: if the cross-validation asks for 80 rules or more out of 100, the search goes on up to 200, with one more condition allowed per rule.
+- Longer models, in regression: if the cross-validation asks for 80 rules or more out of 100, the search tries up to 200, with one more condition allowed in the added rules. If this helps, all the rules are searched again from the first one, with leave-one-row-out errors: the error on each row for weights fitted without it.
 - A model of the logarithm of the target, in regressions with positive targets that did not take the longer model. It is mixed with the first model or replaces it.
 - A Gaussian process, in regressions that did not take the longer model. It predicts a row from its similarity to training rows [8], with the approximation called subset of regressors [11]. Similarity is a product of bell curves, one per column, so each of its reference rows (at most 100) can be written as a fuzzy rule [9]: `IF the row is near this training row`, followed by a linear formula. Its share of the prediction, at most one half, comes from a least-squares fit on held-out predictions with weights that cannot be negative, as in stacked regressions [10].
 
@@ -70,8 +72,8 @@ This step is only for `threshold="f1_macro"`, when the held-out F1 score of one 
 With `groups`, no fold of the cross-validation separates rows of one group. Three steps of full-mode regression ignore the groups:
 
 - The widths of the bell curves of the Gaussian process are learned on all rows, before the cross-validation judges it. They have seen the held-out groups, so its error can be a little too low.
-- Past 100 rules, the search uses leave-one-row-out errors: the error on each row for weights fitted without it.
-- Past 100 rules, so does the choice of the penalty on the linear formulas.
+- If longer models are kept, the search for all their rules uses leave-one-row-out errors.
+- In that case, on at most 3,000 rows, so does the choice of the penalty on the linear formulas.
 
 `max_rules=100` avoids the last two.
 

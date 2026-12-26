@@ -36,15 +36,16 @@ R2  -3.79  IF mean texture is low(18.8..21.6) AND worst concave points is low(0.
 ```
 
 - `low(685..1087)` is a ramp ([figure](../README.md#reading-a-rule)). It is worth 1 below 685, 0 above 1087, and follows a straight line in between: 0.5 at 886. `high` is the reverse. This number is called the membership: how much the row meets the condition, from 0 to 1.
+- Beyond its ends, a ramp is flat: a worst area of 4254, the largest in this data, counts like 1087. Now and then an end lies outside the data, such as a negative price. No row then reaches a membership of exactly 0, or exactly 1, on that side.
 - `AND` multiplies. A row at 0.5 on the first condition and 0.8 on the second gets 0.4 times the points of the rule.
 - `1 / (1 + exp(-total))` is the probability of the class named on the first line.
 - A column with only two values usually reads `sex = 1`.
 
-For a full model, `rules_text()` prints a summary: it leaves out the linear formulas and only counts the prototype rules. There, `shape(8 points from 19.6 to 35.4)` is a line through 8 points instead of a ramp. A full model can be large: each rule can have two more numbers per column.
+For a full model, `rules_text()` prints a summary: it leaves out the linear formulas and only counts the prototype rules, which say `IF the row is near this training row` ([details](how-it-works.md#what-full-mode-adds)). There, `shape(8 points from 19.6 to 35.4)` is a line through 8 points instead of a ramp. A full model can be large: each rule can have two more numbers per column.
 
 ## A prediction, explained
 
-`explain_text` shows what each rule of a compact model adds for one row. Here the 6-rule model of the README makes a mistake:
+`explain_text` shows what each rule of a compact model adds for one row, with the largest effect first. Here the 6-rule model of the README makes a mistake:
 
 ```python
 model = RampBoostClassifier(compact=True, max_rules=6).fit(X_train, y_train)
@@ -213,6 +214,7 @@ R3      +2.54  = 0.943 x +2.69   site_north = 1; temperature = 29.58, high(16.8.
 The exported rules use these columns too: a program that reads them must build `site_north` itself.
 
 - Conditions on categories often end in `= 0`. `site_north = 0` means any site but north, which can be most rows.
+- A missing category gets a column of its own, such as `site_nan`, if the training rows had one. If not, a missing or unknown category becomes 0 in every column, without a warning: the model reads it as none of the known sites. The average membership described under [missing values](#missing-values) does not apply to it.
 - For a pandas or polars data frame, `fit` names the columns to convert. In a numpy array of text, numbers such as `"10"` are converted, and other text gives the error `could not convert string to float`.
 - If a text column holds numbers, use `pandas.to_numeric` instead (`DataFrame.cast` with polars).
 - Turn dates into numbers, such as days since a start date.
@@ -307,7 +309,7 @@ Three steps of a full regression model ignore `groups` ([which ones](how-it-work
 
 ## Missing values
 
-Leave them as NaN. When a value is missing, a ramp counts as its average membership over the training rows. The text shows that number if the column had missing values during `fit`:
+Leave them as NaN in numeric columns ([categories](#text-and-category-columns) are different). When a value is missing, a ramp counts as its average membership over the training rows. The text shows that number if the column had missing values during `fit`:
 
 ```python
 rng = np.random.default_rng(0)
