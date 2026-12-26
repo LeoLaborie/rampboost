@@ -1,12 +1,13 @@
 """Make every table of the benchmark from the files in results/.
 
 python benchmarks/tables.py            the tables of the benchmark page and of the guide
-python benchmarks/tables.py --readme   the numbers of the main README, by name
+python benchmarks/tables.py --readme   the numbers in the text of the two README files, by name
 python benchmarks/tables.py --check    only check that the files are complete and by one version
 """
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -219,7 +220,7 @@ def seconds(row):
 
 
 def print_readme_numbers(datasets, rows, scores, timing, cpu):
-    """The numbers of the main README that come from a run, under the names of its markers."""
+    """The numbers in the text of the two README files, by name."""
     numbers = {"CPU_NAME": cpu}
     markers = {"linear": "LIN", "xgboost": "XGB", "lightgbm": "LGBM", "ebm": "EBM", "kumo": "KUMO"}
     for task, (_, _, group) in zip(("REG", "SYN", "BIN"), groups(datasets), strict=True):
@@ -243,12 +244,14 @@ def print_readme_numbers(datasets, rows, scores, timing, cpu):
     largest = max((row for row in full if "friedman" in row["data"]), key=lambda r: int(r["rows"]))
     numbers["MEM_ROWS"], numbers["MEM_GB"] = f"{int(largest['rows']):,}", largest["peak_gb"]
     small = {dataset["name"] for dataset in datasets if int(dataset["rows"]) < 10_000}
-    slow = [
-        float(row["cpu_seconds"])
+    minutes = [
+        float(row["cpu_seconds"]) / 60
         for row in rows
         if row["model"] == FULL and row["dataset"] in small
     ]
-    numbers["FULL_MAX_MINUTES"] = f"{max(slow) / 60:.0f}"
+    numbers["FULL_P90_MINUTES"] = math.ceil(np.percentile(minutes, 90))
+    numbers["FULL_MAX_MINUTES"] = f"{max(minutes):.0f}"
+    numbers["CPU_HOURS"] = f"{sum(float(row['cpu_seconds']) for row in rows) / 3600:.0f}"
     for name, value in numbers.items():
         print(name, "=", value)
 
