@@ -158,7 +158,6 @@ def test_numbers_quoted_in_the_readme():
         if seed == 0:
             assert f"s for {len(X_train)} rows" in readme
             assert f"It classifies {scores[0]:.0%} of the {len(X_test)} test rows" in readme
-            assert f"the largest `worst area` is {X_train['worst area'].max():.0f}" in readme
 
     assert (
         f"Over ten random splits, models with `max_rules=6` average {np.mean(scores):.1%}, compact "
@@ -171,27 +170,42 @@ def test_numbers_quoted_in_the_readme():
 
 
 @needs_repository
-def test_number_of_datasets_used_to_develop():
+def test_numbers_of_datasets():
     with (ROOT / "benchmarks" / "datasets.csv").open(newline="") as file:
         rows = list(csv.DictReader(file))
-    used = [row["used_to_develop"] == "yes" for row in rows]
-    in_table = {
-        task: [
-            row["used_to_develop"] == "yes"
-            for row in rows
-            if row["task"] == task and row["synthetic"] == "no"
-        ]
-        for task in ("regression", "binary")
-    }
-    regression, binary = in_table["regression"], in_table["binary"]
-    assert sum(regression) + sum(binary) == sum(used)  # "The table has all of them"
+    formulas = re.compile("_fri_c|^strogatz_")  # these have a table of their own
+    regression = [
+        row for row in rows if row["task"] == "regression" and not formulas.search(row["name"])
+    ]
+    binary = [row for row in rows if row["task"] == "binary"]
+    in_tables = regression + binary
+
+    def count(table, column, value="yes"):
+        return sum(row[column] == value for row in table)
+
+    used = count(rows, "used_to_develop")
+    simulated = count(in_tables, "synthetic")
+    assert count(rows, "synthetic") - simulated == len(rows) - len(in_tables)
+    assert count(in_tables, "used_to_develop") == used
     assert_in_text(
         README,
-        f"On {sum(used)} of the {len(used)} datasets, earlier scores guided a choice",
-        f"The table has all of them: {sum(regression)} of its {len(regression)} regression "
-        f"datasets and {sum(binary)} of its {len(binary)} binary ones.",
-        f"the counts without those {sum(used)} (only {regression.count(False)} regression and "
-        f"{binary.count(False)} binary datasets are left)",
+        f"we used earlier scores on {count(regression, 'used_to_develop')} of the "
+        f"{len(regression)} regression datasets and {count(binary, 'used_to_develop')} of the "
+        f"{len(binary)} binary ones to design rampboost",
+        f"It keeps {simulated} other simulated datasets, {count(binary, 'synthetic')} of them "
+        "binary.",
+    )
+    assert_in_text(
+        ROOT / "benchmarks" / "README.md",
+        f"That is {used} datasets of {len(rows)}.",
+        f"The other {len(rows) - used} datasets do not make an independent test either.",
+        f"Only {count(regression, 'used_to_develop', 'no')} regression and "
+        f"{count(binary, 'used_to_develop', 'no')} binary datasets are marked `no`",
+        f"{count(regression, 'synthetic')} of the {len(regression)} for regression and "
+        f"{count(binary, 'synthetic')} of the {len(binary)} with two classes.",
+        f"{simulated} other datasets are simulated",
+        f"Of the {len(in_tables)} datasets in the two main tables, "
+        f"{sum(int(row['rows']) < 300 for row in in_tables)} have fewer than 300 rows",
     )
 
 
@@ -229,7 +243,8 @@ def test_benchmark_numbers_of_the_readme(benchmark_numbers):
         return line(label, *(f"{data}_{model}" for model in ("COMPACT", "FULL", "XGB", "EBM")))
 
     def losses(name):
-        return n[name].split(" / ")[2]
+        better, tied, worse = map(int, n[name].split(" / "))
+        return f"{worse} of {better + tied + worse}"
 
     assert_in_text(
         README,
@@ -240,15 +255,16 @@ def test_benchmark_numbers_of_the_readme(benchmark_numbers):
         scores("Same datasets, compact mode", "BINC_*"),
         scores("Median difference in macro F1, full mode", "BIN_*_MEDIAN_GAP"),
         f"the median change is {n['COMPACT_REG_MEDIAN']} in R² and {n['COMPACT_BIN_MEDIAN']} in "
-        f"macro F1. One dataset in ten loses more: at least {n['COMPACT_REG_P10'].strip('-')} in "
+        f"macro F1. One dataset in ten loses at least {n['COMPACT_REG_P10'].strip('-')} in "
         f"R², or {n['COMPACT_BIN_P10'].strip('-')} in macro F1.",
-        f"Kumo Tabular was more accurate than our full mode on {losses('REG_KUMO')} of "
-        f"{n['REG_N']} regression and {losses('BIN_KUMO')} of {n['BIN_N']} binary datasets.",
+        f"Kumo Tabular was more accurate than our full mode on {losses('REG_KUMO')} regression "
+        f"and {losses('BIN_KUMO')} binary datasets.",
         f"The table leaves out {n['SYN_N']} simulated regression datasets",
-        f"rampboost did not finish {n['N_UNFINISHED']} dataset in full mode, which counts as a "
-        f"loss, and {n['N_UNFINISHED_COMPACT']} in compact mode.",
-        f"90% of the full-mode fits below 10,000 rows took under {n['FULL_P90_MINUTES']} minutes "
-        f"of CPU time, but the slowest reached our limit of {n['FULL_MAX_MINUTES']} minutes.",
+        f"Full mode did not finish {n['N_UNFINISHED']} dataset, which counts as a loss.",
+        f"with 1,000 to 10,000 rows, full-mode fits took {n['FULL_MEDIAN_MINUTES']} minutes of "
+        f"CPU time in the median, one in ten took over {n['FULL_P90_MINUTES']}, and the slowest "
+        f"reached our limit of {n['FULL_MAX_MINUTES']}.",
+        f"full mode used about {n['FULL_TIMES_XGB']} times the CPU time of XGBoost",
         f"on one core of an {n['CPU_NAME']}:",
         seconds("Simulated regression | 1,000 x 10", "T1"),
         seconds("Spam emails, binary | 3,450 x 57", "T2"),
@@ -257,6 +273,7 @@ def test_benchmark_numbers_of_the_readme(benchmark_numbers):
         seconds("Simulated binary | 50,000 x 20", "T5"),
         f"one full-mode fit on {n['MEM_ROWS']} x 20 took {n['MEM_GB']} GB of memory.",
     )
+    assert n["N_UNFINISHED_COMPACT"] == "0"
     for other in ("EBM", "KUMO"):
         counted = sum(map(int, n[f"BIN_{other}"].split(" / ")))
         assert int(n["BIN_N"]) - counted == 1  # "each missed 1 binary dataset"
@@ -270,11 +287,12 @@ def test_the_text_reads_the_benchmark_right(benchmark_numbers):
     for task in ("REG", "BIN"):
         for other in ("XGB", "LGBM", "EBM"):  # "close to XGBoost, LightGBM and EBM"
             assert abs(float(n[f"{task}_{other}_MEDIAN_GAP"])) < 0.01
+            assert float(n[f"{task}_{other}_SIGN_TEST"]) > 0.05  # "chance alone could explain"
         better, _, worse = map(int, n[f"{task}_KUMO"].split(" / "))
         assert worse > int(n[f"{task}_N"]) / 2 > better  # "behind Kumo Tabular"
         better, _, worse = map(int, n[f"{task}C_EBM"].split(" / "))
         assert worse > better  # "our compact mode is behind it more often than ahead"
-    for data in ("T1", "T2", "T3", "T4", "T5"):  # "much slower than with XGBoost"
+    for data in ("T1", "T2", "T3", "T4", "T5"):  # "much longer than one fit of XGBoost"
         xgboost, compact, full = (
             float(n[f"{data}_{model}"].replace(",", "")) for model in ("XGB", "COMPACT", "FULL")
         )
@@ -292,7 +310,11 @@ def test_tables_of_the_benchmark_page_and_of_the_guide(benchmark_numbers):
     assert [block for block in computed if block not in shown] == []
     assert [block for block in shown if block.startswith("|") and block not in computed] == []
     assert by_max_rules.strip() in GUIDE.read_text(encoding="utf-8")
-    assert_in_text(page, f"Our run took {benchmark_numbers['CPU_HOURS']} hours of CPU time")
+    assert_in_text(
+        page,
+        f"Our run took {benchmark_numbers['CPU_HOURS']} hours of CPU time",
+        f"full mode used about {benchmark_numbers['FULL_TIMES_XGB']} times the CPU time of XGBoost",
+    )
 
 
 def test_figure_shows_the_rule_of_the_readme():

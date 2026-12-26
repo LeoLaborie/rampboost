@@ -8,6 +8,7 @@ python benchmarks/tables.py --check    only check that the files are complete an
 import argparse
 import json
 import math
+import re
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -27,6 +28,8 @@ OTHERS = {
     "ebm": "EBM",
     "kumo": "Kumo Tabular",
 }
+# Simulated regressions with a table of their own: the formulas of Friedman and of Strogatz
+FORMULAS = re.compile(r"_fri_c|^strogatz_")
 
 
 def problems(rows, names):
@@ -103,15 +106,22 @@ def percentile(differences, level):
     return f"{np.percentile(differences, level):+.3f}" if differences else "none"
 
 
+def sign_test(count):
+    """How likely are counts at least this uneven, if each model wins half of the untied datasets?"""
+    better, _, worse = map(int, count.split(" / "))
+    untied = better + worse
+    tail = sum(math.comb(untied, k) for k in range(min(better, worse) + 1))
+    return min(1.0, 2 * tail / 2**untied)
+
+
 def groups(datasets):
     """The three groups of the protocol, each with its metric and datasets."""
     regression = [dataset for dataset in datasets if dataset["task"] == "regression"]
-    real = [dataset for dataset in regression if dataset["synthetic"] == "no"]
-    simulated = [dataset for dataset in regression if dataset["synthetic"] == "yes"]
+    formulas = [dataset for dataset in regression if FORMULAS.search(dataset["name"])]
     binary = [dataset for dataset in datasets if dataset["task"] == "binary"]
     return [
-        ("Regression", "R²", real),
-        ("Simulated regression", "R²", simulated),
+        ("Regression", "R²", [dataset for dataset in regression if dataset not in formulas]),
+        ("Simulated regression", "R²", formulas),
         ("Binary classification", "macro F1", binary),
     ]
 
@@ -125,13 +135,16 @@ def print_table(header, lines):
 
 
 def print_counts(datasets, scores):
-    print("Each cell counts the datasets where rampboost was better / tied / worse.\n")
+    print("Each cell counts the datasets where rampboost was better / tied / worse. The sign test")
+    print("gives the probability of counts at least this uneven if both models were equally good,")
+    print("without the ties. Above 0.05, the counts do not show which model is better.\n")
     for title, metric, group in groups(datasets):
         everything = [dataset["name"] for dataset in group]
-        unused = [dataset["name"] for dataset in group if dataset["used_to_develop"] == "no"]
         parts = [("", everything)]
-        if len(unused) < len(everything):  # else, the same line twice
-            parts.append((f", the {len(unused)} not used to develop", unused))
+        for column, label in (("synthetic", "simulated"), ("used_to_develop", "used to develop")):
+            others = [dataset["name"] for dataset in group if dataset[column] == "no"]
+            if 0 < len(others) < len(everything):  # else, no dataset, or the same line twice
+                parts.append((f", the {len(others)} not {label}", others))
         lines = []
         for label, names in parts:
             for ours, mode in MODES.items():
@@ -140,6 +153,11 @@ def print_counts(datasets, scores):
         for ours, mode in MODES.items():
             gaps = [compare(scores, ours, other, everything)[1] for other in OTHERS]
             lines.append([f"{mode}, median difference", *(percentile(gap, 50) for gap in gaps)])
+        for ours, mode in MODES.items():
+            counts = [compare(scores, ours, other, everything)[0] for other in OTHERS]
+            chances = [sign_test(count) for count in counts]
+            cells = ["< 0.001" if chance < 0.001 else f"{chance:.3f}" for chance in chances]
+            lines.append([f"{mode}, sign test", *cells])
         print(f"### {title}: {len(group)} datasets, {metric}\n")
         print_table(["", *(f"vs {name}" for name in OTHERS.values())], lines)
         print_unfinished(scores, everything)
@@ -223,12 +241,14 @@ def print_readme_numbers(datasets, rows, scores, timing, cpu):
     """The numbers in the text of the two README files, by name."""
     numbers = {"CPU_NAME": cpu}
     markers = {"linear": "LIN", "xgboost": "XGB", "lightgbm": "LGBM", "ebm": "EBM", "kumo": "KUMO"}
+    (_, _, regression), _, (_, _, binary) = groups(datasets)
     for task, (_, _, group) in zip(("REG", "SYN", "BIN"), groups(datasets), strict=True):
         names = [dataset["name"] for dataset in group]
         numbers[f"{task}_N"] = len(names)
         for other, marker in markers.items():
             numbers[f"{task}_{marker}"], differences = compare(scores, FULL, other, names)
             numbers[f"{task}_{marker}_MEDIAN_GAP"] = percentile(differences, 50)
+            numbers[f"{task}_{marker}_SIGN_TEST"] = f"{sign_test(numbers[f'{task}_{marker}']):.3f}"
             numbers[f"{task}C_{marker}"] = compare(scores, COMPACT, other, names)[0]
         change = compare(scores, COMPACT, FULL, names)[1]
         for name, level in (("MEDIAN", 50), ("P10", 10), ("P90", 90)):
@@ -243,14 +263,21 @@ def print_readme_numbers(datasets, rows, scores, timing, cpu):
     full = [row for row in timing if row["model"] == FULL]
     largest = max((row for row in full if "friedman" in row["data"]), key=lambda r: int(r["rows"]))
     numbers["MEM_ROWS"], numbers["MEM_GB"] = f"{int(largest['rows']):,}", largest["peak_gb"]
-    small = {dataset["name"] for dataset in datasets if int(dataset["rows"]) < 10_000}
+    # The table of the README leaves out the second group
+    in_table = {dataset["name"]: int(dataset["rows"]) for dataset in regression + binary}
     minutes = [
         float(row["cpu_seconds"]) / 60
         for row in rows
-        if row["model"] == FULL and row["dataset"] in small
+        if row["model"] == FULL and 1000 <= in_table.get(row["dataset"], 0) <= 10_000
     ]
-    numbers["FULL_P90_MINUTES"] = math.ceil(np.percentile(minutes, 90))
+    numbers["FULL_MEDIAN_MINUTES"] = f"{np.median(minutes):.0f}"
+    numbers["FULL_P90_MINUTES"] = math.floor(np.percentile(minutes, 90))
     numbers["FULL_MAX_MINUTES"] = f"{max(minutes):.0f}"
+    total = Counter()
+    for row in rows:
+        if row["dataset"] in in_table:
+            total[row["model"]] += float(row["cpu_seconds"])
+    numbers["FULL_TIMES_XGB"] = f"{total[FULL] / total['xgboost']:.0f}"
     numbers["CPU_HOURS"] = f"{sum(float(row['cpu_seconds']) for row in rows) / 3600:.0f}"
     for name, value in numbers.items():
         print(name, "=", value)

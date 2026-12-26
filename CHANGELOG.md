@@ -29,7 +29,7 @@ First public release.
 ### Known limits
 
 - No multiclass classification, no sample weights, no text columns. Encode categories first.
-- Training is much slower than with XGBoost. See the README for measured times.
+- One fit takes much longer than one fit of XGBoost. See the README for measured times.
 
 [Unreleased]: https://github.com/LeoLaborie/rampboost/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/LeoLaborie/rampboost/releases/tag/v0.1.0

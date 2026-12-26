@@ -2,17 +2,19 @@
 
 rampboost against five other models on 206 public datasets, with the code to run everything again.
 
-The datasets, folds, scores and counting rules below were fixed on 2026-12-25, before any score of this version. A pilot (one fold of twenty datasets) then led to four changes: a stop after 4 hours for a fit that is stuck, a second run, alone, for a fit that was too slow next to others, a call of Kumo Tabular that needs less memory, and the time estimate.
+The datasets, folds, scores and counting rules below were fixed on 2026-12-25, before any score of this version. A pilot (one fold of twenty datasets: the ten of `run.py --pilot`, and ten more with EBM and rampboost only) then led to four changes: a stop after 4 hours for a fit that is stuck, a second run, alone, for a fit that was too slow next to others, a call of Kumo Tabular that needs less memory, and the time estimate.
 
 ## Results
 
-- Full mode scores close to XGBoost, LightGBM and EBM in regression and in binary classification, and behind Kumo Tabular.
-- On the simulated regression datasets, full mode is ahead of XGBoost, LightGBM and EBM, and level with Kumo Tabular or behind it. rampboost is built for such smooth targets, so this says little about other data.
+- Full mode scores close to XGBoost, LightGBM and EBM in regression and in binary classification, and behind Kumo Tabular. Chance alone could explain its counts against the first three.
+- On the 76 regression datasets simulated with the formulas of Friedman and Strogatz, full mode is ahead of XGBoost, LightGBM and EBM, and level with Kumo Tabular or behind it. rampboost is built for such smooth targets, so this says little about other data.
 - Compact mode scores a little lower than full mode, and much lower on a few datasets, such as `monk2`.
-- One fit takes much longer than one fit of XGBoost, in both modes.
+- One fit takes much longer than one fit of XGBoost, in both modes. On the datasets of the two main tables, full mode used about 9 times the CPU time of XGBoost, tuning included.
 - This is not an independent test: see [the limits of these numbers](#before-you-use-these-numbers).
 
-Each cell counts the datasets where rampboost was better / tied / worse.
+Each cell counts the datasets where rampboost was better / tied / worse. The sign test
+gives the probability of counts at least this uneven if both models were equally good,
+without the ties. Above 0.05, the counts do not show which model is better.
 
 ### Regression: 52 datasets, R²
 
@@ -20,10 +22,14 @@ Each cell counts the datasets where rampboost was better / tied / worse.
 |---|---|---|---|---|---|
 | Full mode | 36 / 6 / 10 | 24 / 16 / 12 | 26 / 13 / 13 | 23 / 14 / 15 | 4 / 18 / 30 |
 | Compact mode | 34 / 4 / 14 | 23 / 7 / 22 | 22 / 9 / 21 | 15 / 11 / 26 | 3 / 6 / 43 |
+| Full mode, the 48 not simulated | 33 / 5 / 10 | 21 / 16 / 11 | 23 / 13 / 12 | 20 / 13 / 15 | 4 / 15 / 29 |
+| Compact mode, the 48 not simulated | 31 / 3 / 14 | 20 / 7 / 21 | 19 / 9 / 20 | 12 / 10 / 26 | 3 / 6 / 39 |
 | Full mode, the 2 not used to develop | 2 / 0 / 0 | 0 / 1 / 1 | 0 / 1 / 1 | 2 / 0 / 0 | 0 / 0 / 2 |
 | Compact mode, the 2 not used to develop | 2 / 0 / 0 | 0 / 0 / 2 | 0 / 0 / 2 | 1 / 0 / 1 | 0 / 0 / 2 |
 | Full mode, median difference | +0.045 | +0.004 | +0.006 | +0.001 | -0.009 |
 | Compact mode, median difference | +0.028 | -0.001 | +0.000 | -0.004 | -0.025 |
+| Full mode, sign test | < 0.001 | 0.065 | 0.053 | 0.256 | < 0.001 |
+| Compact mode, sign test | 0.006 | 1.000 | 1.000 | 0.117 | < 0.001 |
 
 Datasets that rampboost did not finish, counted as worse than each model that did: 0 in full mode, 0 in compact mode.
 
@@ -38,6 +44,8 @@ For 80% of the datasets, the change was between -0.045 and +0.001.
 | Compact mode | 75 / 1 / 0 | 74 / 1 / 1 | 72 / 3 / 1 | 68 / 5 / 3 | 0 / 16 / 60 |
 | Full mode, median difference | +0.704 | +0.070 | +0.058 | +0.061 | -0.003 |
 | Compact mode, median difference | +0.691 | +0.054 | +0.046 | +0.046 | -0.013 |
+| Full mode, sign test | < 0.001 | < 0.001 | < 0.001 | < 0.001 | < 0.001 |
+| Compact mode, sign test | < 0.001 | < 0.001 | < 0.001 | < 0.001 | < 0.001 |
 
 Datasets that rampboost did not finish, counted as worse than each model that did: 0 in full mode, 0 in compact mode.
 
@@ -50,10 +58,14 @@ For 80% of the datasets, the change was between -0.042 and -0.002.
 |---|---|---|---|---|---|
 | Full mode | 45 / 15 / 18 | 31 / 23 / 24 | 22 / 29 / 27 | 27 / 29 / 21 | 12 / 22 / 43 |
 | Compact mode | 41 / 15 / 22 | 25 / 19 / 34 | 17 / 21 / 40 | 19 / 21 / 37 | 8 / 18 / 51 |
+| Full mode, the 54 not simulated | 26 / 13 / 15 | 22 / 13 / 19 | 13 / 19 / 22 | 14 / 21 / 18 | 9 / 12 / 32 |
+| Compact mode, the 54 not simulated | 24 / 13 / 17 | 20 / 11 / 23 | 12 / 13 / 29 | 11 / 13 / 29 | 5 / 12 / 36 |
 | Full mode, the 12 not used to develop | 7 / 4 / 1 | 3 / 7 / 2 | 1 / 8 / 3 | 2 / 8 / 2 | 0 / 7 / 4 |
 | Compact mode, the 12 not used to develop | 7 / 5 / 0 | 2 / 6 / 4 | 0 / 6 / 6 | 0 / 6 / 6 | 0 / 3 / 8 |
 | Full mode, median difference | +0.016 | +0.000 | +0.000 | +0.000 | -0.009 |
 | Compact mode, median difference | +0.008 | +0.000 | -0.006 | -0.003 | -0.016 |
+| Full mode, sign test | < 0.001 | 0.419 | 0.568 | 0.471 | < 0.001 |
+| Compact mode, sign test | 0.023 | 0.298 | 0.003 | 0.022 | < 0.001 |
 
 Datasets not counted, because the other model has no score: 1 for EBM, 1 for Kumo Tabular.
 Datasets that rampboost did not finish, counted as worse than each model that did: 1 in full mode, 0 in compact mode.
@@ -336,12 +348,14 @@ Median of the 4 folds. A dash means that at least one fold has no score.
 ## Before you use these numbers
 
 - **This is not an independent test.** Earlier versions of rampboost were scored on most of these datasets, and some of those scores guided the design. The column `used_to_develop` of [datasets.csv](datasets.csv) says `yes` when scores on a dataset, or on a copy of its rows, guided a choice before the algorithm was frozen. That is 116 datasets of 206. Expect optimistic scores on them.
-- **The other 90 datasets do not make an independent test either.** Only 2 regression and 12 binary datasets are marked `no`, too few to draw a conclusion. All 76 simulated datasets are marked `no`, but earlier versions were scored on most of them.
+- **The other 90 datasets do not make an independent test either.** Only 2 regression and 12 binary datasets are marked `no`, too few to draw a conclusion. The 76 datasets with the formulas of Friedman and Strogatz are all marked `no`, but earlier versions were scored on most of them.
+- **Some datasets of the main tables are simulated too:** 4 of the 52 for regression and 24 of the 78 with two classes. The lines "not simulated" leave them out. On the others, full mode is no longer ahead of EBM in binary classification.
+- **Many datasets are small.** Of the 130 datasets in the two main tables, 56 have fewer than 300 rows, so fewer than 75 test rows per fold. One result there says little.
 - **Missing values are not tested.** They are removed for every model before the folds are made.
 - **Categories are turned into 0/1 columns for every model.** Models that read categories directly, such as XGBoost, LightGBM and EBM, lose that advantage here.
 - **Some test rows are not new.** In about a quarter of the datasets, some test rows have the same inputs as a training row. We kept them, for every model.
 - **Tuning is light.** XGBoost and LightGBM get 50 trials on one split. A longer search could raise their scores. Another search can also move the score of one dataset by more than 0.005, in either direction.
-- **Some datasets are near copies of others**, for example `197_cpu_act` and `573_cpu_act`, or `chess` and `kr_vs_kp`. We kept the published list as it is, so a count of datasets is not a count of independent results.
+- **Some datasets are near copies of others**, for example `197_cpu_act` and `573_cpu_act`, or `chess` and `kr_vs_kp`. We kept the published list as it is, so a count of datasets is not a count of independent results, and the sign test is a little too sure.
 - **Times in `scores.csv` are rough.** Several fits ran at once on the same machine. `timing.csv` has the times measured one fit at a time.
 
 ## Protocol
@@ -350,7 +364,8 @@ Median of the 4 folds. A dash means that at least one fold has no score.
 
 - [PMLB](https://github.com/EpistasisLab/pmlb) is a public collection of tables. We use the 216 datasets chosen by [Billa et al.](https://arxiv.org/abs/2601.00428), without the 10 that have more than 25,000 rows after preparation. That leaves 206: 128 for regression and 78 for binary classification.
 - The size limit was set before the scores, because of the training time of rampboost. It applies to every model.
-- 76 of the regression datasets are simulated with the formulas of Friedman (`*_fri_c*`) and Strogatz (`strogatz_*`). They are the kind of smooth target rampboost is built for, so they have a table of their own. A few other simulated datasets, such as `229_pwLinear`, stay in the main table.
+- 76 of the regression datasets are simulated with the formulas of Friedman (`*_fri_c*`) and Strogatz (`strogatz_*`). They are the kind of smooth target rampboost is built for, so they have a table of their own.
+- 28 other datasets are simulated: their rows come from a formula, a random generator or a simulation program, not from observations. They stay in the main tables, and `synthetic` marks them in `datasets.csv`, with the 76 above. We marked them by hand after the scores, from their names and public descriptions. Some cases are open to debate: lists of game positions (`chess`, `kr_vs_kp`, `tic_tac_toe`) and mushrooms described from a field guide (`mushroom`, `agaricus_lepiota`) are marked `no`.
 - `download.py` takes the tables from one fixed commit of PMLB and checks the sha256 sum of each file.
 
 ### Preparation and folds
@@ -399,7 +414,8 @@ Median of the 4 folds. A dash means that at least one fold has no score.
 - A dataset where only the other model failed leaves the count of that pair. So does a dataset where both failed.
 - Median differences use the datasets that both models finished.
 - Every failure stays in `scores.csv`, with its reason.
-- We publish three groups, all of them: regression, simulated regression, and binary classification. The first and the third are also counted on their datasets marked `no` in `used_to_develop`. The second has no other dataset.
+- We publish three groups, all of them: regression, simulated regression, and binary classification. The first and the third are also counted on their datasets marked `no` in `used_to_develop`, and on those marked `no` in `synthetic`. In the second, all datasets have the same marks.
+- The counts without the simulated datasets and the sign test were added after the scores.
 
 ## Run it again
 
@@ -440,7 +456,7 @@ OMP_NUM_THREADS=1 ../bench-env/bin/python benchmarks/models.py 1027_ESL 0 xgboos
 
 | File | Content |
 |---|---|
-| `datasets.csv` | the datasets: rows and columns after preparation, sha256 sum, `synthetic`, `used_to_develop` |
+| `datasets.csv` | the datasets: rows and columns after preparation, sha256 sum, `synthetic` (yes for all simulated datasets, in every table), `used_to_develop` |
 | `download.py`, `folds.py` | the data, its preparation and the folds |
 | `models.py` | every model and its settings |
 | `run.py` | runs the fits and writes `results/scores.csv` |

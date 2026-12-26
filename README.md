@@ -1,6 +1,6 @@
 # rampboost
 
-Boosted fuzzy IF-THEN rules for tabular data: regression and binary classification, on CPU, with a scikit-learn API.
+Boosted fuzzy IF-THEN rules for tabular data: regression and binary classification, on CPU, with a scikit-learn API. A fuzzy rule can apply in part: its conditions go gradually from 0 to 1 instead of switching at a cut-off.
 
 ```
 pip install rampboost pandas
@@ -34,19 +34,17 @@ R5  -2.11  IF worst symmetry is low(0.248..0.406)
 R6  +1.68  IF worst smoothness is high(0.1323..0.1458)
 ```
 
-That is the whole model. It classifies 97% of the 143 test rows correctly. `worst area`, a column of the dataset, is the mean area of the three largest cell nuclei in an image.
+That is the whole model. It classifies 97% of the 143 test rows correctly. `predict`, `predict_proba` and `score` work as in scikit-learn. The column `worst area` is the mean area of the three largest cell nuclei in an image.
 
-Over ten random splits, models with `max_rules=6` average 96.0%, compact models without `max_rules` (25 to 29 rules) 96.9%, and a logistic regression 97.4%. The example shows the output, not an advantage. It is not medical advice.
+Over ten random splits, models with `max_rules=6` average 96.0%, compact models without `max_rules` (25 to 29 rules) 96.9%, and a logistic regression 97.4%. This is not medical advice.
 
 ## Reading a rule
 
 `worst area is high(517..1087)` is 0 below 517, 1 above 1087, and rises in a straight line in between. `low` is the reverse. A tumor with a worst area of 844 is "high" at 0.575, so R1 adds 0.575 x 4.33 = 2.49 points. The values of several conditions are multiplied. Negative points speak for the other class, "benign".
 
-The ends of a ramp are often well inside the range of the data: the largest `worst area` is 4254, and R1 counts it like 1087.
-
 ![Points added by rule R1: 0 up to a worst area of 517, then a straight line up to +4.33 at 1087. A hard cut-off would jump from 0 to +4.33 at 802.](https://raw.githubusercontent.com/LeoLaborie/rampboost/main/docs/figures/ramp.svg)
 
-`explain_text` does this arithmetic for one row:
+`explain_text` does this arithmetic for one row, with the largest effect first:
 
 ```python
 print(model.explain_text(X_test.iloc[[0]]))
@@ -70,29 +68,29 @@ The probability is `1 / (1 + exp(-score))`. Printed numbers are rounded. `export
 - **Compact** (`compact=True`): at most 30 rules, at most 3 conditions each, and a fixed number of points per rule. You can print it and check it by hand.
 - **Full** (the default): tuned for accuracy, slower, and not made for reading. It has up to 200 rules in regression and 100 in classification, with [linear formulas and other additions](https://github.com/LeoLaborie/rampboost/blob/main/docs/how-it-works.md#what-full-mode-adds).
 
-Both accept missing values, and choose the number of rules, up to `max_rules`, by cross-validation inside `fit`.
+Both accept missing values, and choose the number of rules, up to `max_rules`, by cross-validation inside `fit`. Start with compact mode, which trains several times faster. Then check whether full mode scores better on your data.
 
 ## When to use it
 
 - You have a numeric table with roughly 100 to 10,000 rows.
 - Someone has to read the model and agree with it, at some cost in accuracy (compact mode).
 - You expect smooth effects, as in mixtures, materials or process settings.
-- You want a reasonable score without tuning, and you can wait. In our benchmark, 90% of the full-mode fits below 10,000 rows took under 4 minutes of CPU time, but the slowest reached our limit of 60 minutes.
+- You want a reasonable score without tuning, and you can wait. On the datasets below with 1,000 to 10,000 rows, full-mode fits took 2 minutes of CPU time in the median, one in ten took over 16, and the slowest reached our limit of 60.
 
 Try a linear model first. If it scores the same, keep it.
 
 ## When to use something else
 
-- **Accuracy is all that matters:** first try a model pretrained on artificial tables, [TabPFN](https://github.com/PriorLabs/TabPFN) or [Kumo Tabular](https://github.com/NVIDIA/structured-data-models). Kumo Tabular was more accurate than our full mode on 30 of 52 regression and 43 of 78 binary datasets.
+- **Accuracy is all that matters:** first try a model pretrained on artificial tables, [Kumo Tabular](https://github.com/NVIDIA/structured-data-models) or [TabPFN](https://github.com/PriorLabs/TabPFN) (its recent weights have non-commercial licenses). Kumo Tabular was more accurate than our full mode on 30 of 52 regression and 43 of 77 binary datasets.
 - **You need fast training:** use LightGBM or XGBoost.
 - **You prefer one curve per feature:** use [EBM](https://github.com/interpretml/interpret). In the table below, our compact mode is behind it more often than ahead.
-- **You want hard cut-offs, or rules within seconds:** try [fastogb](https://github.com/fyan102/fastogb), or FIGS in [imodels](https://github.com/csinva/imodels) (version 3.0.4 needs scikit-learn below 1.10).
+- **You want hard cut-offs, or rules within seconds:** try [fastogb](https://github.com/fyan102/fastogb), or FIGS in [imodels](https://github.com/csinva/imodels) (version 3.0.4 needs scikit-learn below 1.10, and `pip install six`).
 - **You have mostly categories, or more than two classes:** there are [recipes](https://github.com/LeoLaborie/rampboost/blob/main/docs/guide.md#text-and-category-columns), but other tools handle both directly.
-- **The largest values matter most, or lie outside the training data:** ramps are flat there, and a compact model can predict far too low. In full mode, predictions far outside can also move part of the way back to the mean of the target.
+- **The largest values matter most, or lie outside the training data:** ramps are flat there, so a compact model can predict far too low. Far outside, full mode can also drift back toward the mean of the target.
 
 ## Benchmarks
 
-Full mode scores close to XGBoost, LightGBM and EBM, and behind Kumo Tabular. Compact mode scores a little lower. Both take much longer to train than XGBoost. This is not an independent test: earlier scores on most of these datasets guided the design of rampboost.
+Full mode scores close to XGBoost, LightGBM and EBM, and behind Kumo Tabular. Compact mode scores a little lower. One fit takes much longer than one fit of XGBoost, in both modes. This is not an independent test: we used earlier scores on 50 of the 52 regression datasets and 66 of the 78 binary ones to design rampboost, so expect optimistic results.
 
 We ran the 216 public [PMLB](https://github.com/EpistasisLab/pmlb) datasets chosen by [Billa et al.](https://arxiv.org/abs/2601.00428), minus 10 with more than 25,000 rows. Each cell counts the datasets where rampboost was better / tied / worse. A tie is a difference under 0.005, in R² for regression and in macro F1 (the average F1 score of the two classes) for classification.
 
@@ -105,21 +103,20 @@ We ran the 216 public [PMLB](https://github.com/EpistasisLab/pmlb) datasets chos
 | Same datasets, compact mode | 41 / 15 / 22 | 25 / 19 / 34 | 17 / 21 / 40 | 19 / 21 / 37 | 8 / 18 / 51 |
 | Median difference in macro F1, full mode | +0.016 | +0.000 | +0.000 | +0.000 | -0.009 |
 
-A median difference is rampboost minus the other model. Under 0.005, read it as a tie.
+A median difference is rampboost minus the other model. Against XGBoost, LightGBM and EBM, chance alone could explain the full-mode counts (sign test, p > 0.05): they are not a ranking.
 
-From full to compact mode, the median change is -0.008 in R² and +0.000 in macro F1. One dataset in ten loses more: at least 0.045 in R², or 0.032 in macro F1.
+From full to compact mode, the median change is -0.008 in R² and +0.000 in macro F1. One dataset in ten loses at least 0.045 in R², or 0.032 in macro F1.
 
-- On 116 of the 206 datasets, earlier scores guided a choice, so expect optimistic results there. The table has all of them: 50 of its 52 regression datasets and 66 of its 78 binary ones.
-- The table leaves out 76 simulated regression datasets, the kind of smooth target rampboost is built for. They would make it look better.
-- XGBoost and LightGBM had light tuning, 50 trials. rampboost, EBM and Kumo Tabular had none, and Kumo Tabular ran in its smallest size.
-- For every model, missing values were removed and categories became 0/1 columns. So this does not test how well each model handles them.
-- Each fit had one hour of CPU time and 8 GB of memory (16 GB for Kumo Tabular). rampboost did not finish 1 dataset in full mode, which counts as a loss, and 0 in compact mode. EBM and Kumo Tabular each missed 1 binary dataset, which their column leaves out.
+- The table leaves out 76 simulated regression datasets with smooth targets, which would make rampboost look better. It keeps 28 other simulated datasets, 24 of them binary.
+- XGBoost and LightGBM had light tuning, 50 trials. The others ran with default settings, Kumo Tabular in its smallest size. But rampboost compares settings inside `fit`: full mode used about 9 times the CPU time of XGBoost, tuning included.
+- For every model, missing values were removed and categories became 0/1 columns, so this does not test how each model handles them.
+- Each fit had one hour of CPU time and 8 GB of memory (16 GB for Kumo Tabular). Full mode did not finish 1 dataset, which counts as a loss. EBM and Kumo Tabular each missed 1 binary dataset, which their column leaves out.
 
-[The benchmark page](https://github.com/LeoLaborie/rampboost/blob/main/benchmarks/README.md) has every dataset, the counts without those 116 (only 2 regression and 12 binary datasets are left), and the commands to run it again.
+[The benchmark page](https://github.com/LeoLaborie/rampboost/blob/main/benchmarks/README.md) has every dataset, the counts without the simulated ones or without those used to design rampboost, and the commands to run it again.
 
 ## Speed
 
-Training is much slower than with XGBoost. Seconds for one fit, on one core of an Intel(R) Core(TM) Ultra 7 155H:
+Seconds for one fit, on one core of an Intel(R) Core(TM) Ultra 7 155H:
 
 | Data | Rows x columns | Compact | Full | XGBoost | EBM |
 |---|---|---|---|---|---|
@@ -129,11 +126,11 @@ Training is much slower than with XGBoost. Seconds for one fit, on one core of a
 | Simulated regression | 8,000 x 50 | 72 | 544 | 0.7 | 244 |
 | Simulated binary | 50,000 x 20 | 79 | 1,273 | 0.6 | 197 |
 
-XGBoost and EBM ran with default settings, without tuning. The scores above are those of a tuned XGBoost, which fits 51 models. In regression, one full-mode fit on 50,000 x 20 took 3.33 GB of memory.
+XGBoost and EBM ran with default settings. The tuned XGBoost of the scores above fits 51 models. In regression, one full-mode fit on 50,000 x 20 took 3.33 GB of memory.
 
 ## Known limits
 
-- Most rules change on another sample of the same data. Over the ten splits above, the models with `max_rules=6` used 11 different columns, and only one column appeared in all ten. The rules describe this model, not the world.
+- Most rules change on another sample of the same data. Over the ten splits above, the models with `max_rules=6` used 11 different columns, and only one column appeared in all ten.
 - When two rules use the same or related features, one of them can point the wrong way. Add up their points first.
 - No sample weights, monotonic constraints, prediction intervals or recalibrated probabilities.
 
