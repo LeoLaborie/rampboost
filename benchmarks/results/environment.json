@@ -22,7 +22,7 @@
    "packaging": "26.4",
    "pandas": "3.1.2",
    "python-dateutil": "4.0.0",
-   "rampboost": "0.1.0.dev0+e7a25978",
+   "rampboost": "0.1.0.dev0+bfa6f755",
    "scikit-learn": "1.9.1",
    "scipy": "1.17.1",
    "threadpoolctl": "3.8.0",
