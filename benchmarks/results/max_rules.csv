@@ -1,0 +1,21 @@
+data,max_rules,score,metric,model,version
+breast cancer,3,0.9412,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+breast cancer,6,0.9413,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+breast cancer,10,0.9504,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+breast cancer,30,0.9564,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+"wine, class_1 or not",3,0.9151,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+"wine, class_1 or not",6,0.9298,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+"wine, class_1 or not",10,0.9579,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+"wine, class_1 or not",30,0.9628,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+"simulated classes, 800 rows",3,0.8839,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+"simulated classes, 800 rows",6,0.9000,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+"simulated classes, 800 rows",10,0.9130,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+"simulated classes, 800 rows",30,0.9150,macro F1,rampboost-compact,0.1.0.dev0+bfa6f755
+diabetes,3,57.2120,RMSE,rampboost-compact,0.1.0.dev0+bfa6f755
+diabetes,6,57.2181,RMSE,rampboost-compact,0.1.0.dev0+bfa6f755
+diabetes,10,55.9698,RMSE,rampboost-compact,0.1.0.dev0+bfa6f755
+diabetes,30,55.7793,RMSE,rampboost-compact,0.1.0.dev0+bfa6f755
+"simulated regression, 500 rows",3,2.0201,RMSE,rampboost-compact,0.1.0.dev0+bfa6f755
+"simulated regression, 500 rows",6,1.7049,RMSE,rampboost-compact,0.1.0.dev0+bfa6f755
+"simulated regression, 500 rows",10,1.2444,RMSE,rampboost-compact,0.1.0.dev0+bfa6f755
+"simulated regression, 500 rows",30,1.2116,RMSE,rampboost-compact,0.1.0.dev0+bfa6f755
